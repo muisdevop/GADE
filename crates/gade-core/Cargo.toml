@@ -1,0 +1,11 @@
+[package]
+name = "gade-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The workspace host: owns files, journals changes, runs the agent."
+
+[dependencies]
+gade-platform = { path = "../gade-platform" }
+serde.workspace = true
+serde_json.workspace = true

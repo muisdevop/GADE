@@ -1,0 +1,11 @@
+# Normalise line endings in the repository, not in each working copy.
+* text=auto eol=lf
+
+*.png binary
+*.ico binary
+*.jpg binary
+*.woff2 binary
+
+# Windows batch files are the one place CRLF is required.
+*.bat text eol=crlf
+*.cmd text eol=crlf

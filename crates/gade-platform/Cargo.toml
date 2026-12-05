@@ -1,0 +1,12 @@
+[package]
+name = "gade-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OS abstraction layer. Every platform-specific call in GADE lives here."
+
+[dependencies]
+sha2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
