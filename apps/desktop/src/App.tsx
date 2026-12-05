@@ -73,6 +73,25 @@ export default function App() {
     setStatus({ kind: "error", text });
   }, []);
 
+  // Say hello to the core on startup. If the core cannot start, the user finds out
+  // before opening a folder rather than after.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const info = await call<{ name: string; version: string; protocol: number }>("hello");
+        if (!cancelled) {
+          setStatus({ kind: "ok", text: `${info.name} ${info.version} · protocol ${info.protocol}` });
+        }
+      } catch (e) {
+        if (!cancelled) report(e);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [report]);
+
   const openFolder = useCallback(async () => {
     const picked = await openDialog({ directory: true, multiple: false, title: "Open a workspace" });
     if (typeof picked !== "string") return;

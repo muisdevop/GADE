@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "clean": "git clean -fdXq -- dist || true",
+    "build": "npm run clean && tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
     "start": "tauri dev"

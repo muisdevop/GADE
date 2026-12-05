@@ -7,6 +7,12 @@ description = "The GADE window. A client of gade-core; it holds no authoritative
 
 [workspace]
 
+[features]
+# Serves the bundled frontend from inside the binary. Without it the webview is
+# created with no URL and the window is blank. `tauri build` enables this; a plain
+# `cargo build --release` does not.
+custom-protocol = ["tauri/custom-protocol"]
+
 [lib]
 name = "gade_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]

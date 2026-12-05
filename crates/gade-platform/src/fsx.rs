@@ -56,7 +56,10 @@ fn replace(tmp: &Path, dst: &Path) -> io::Result<()> {
     };
 
     fn wide(p: &Path) -> Vec<u16> {
-        p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+        p.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
 
     let (t, d) = (wide(tmp), wide(dst));

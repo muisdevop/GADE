@@ -96,10 +96,7 @@ impl State {
                 }))
             }
 
-            other => Err((
-                "NO_METHOD".to_string(),
-                format!("unknown method: {other}"),
-            )),
+            other => Err(("NO_METHOD".to_string(), format!("unknown method: {other}"))),
         }
     }
 
@@ -113,18 +110,15 @@ impl State {
 fn list_dir(ws: &Workspace, rel: &str) -> Result<Value, (String, String)> {
     let dir = ws.resolve(rel)?;
     let mut entries = Vec::new();
-    for entry in std::fs::read_dir(&dir)
-        .map_err(|e| ("IO".to_string(), format!("list {rel}: {e}")))?
+    for entry in
+        std::fs::read_dir(&dir).map_err(|e| ("IO".to_string(), format!("list {rel}: {e}")))?
     {
         let entry = entry.map_err(|e| ("IO".to_string(), e.to_string()))?;
         let name = entry.file_name().to_string_lossy().to_string();
         if name == ".git" {
             continue;
         }
-        let is_dir = entry
-            .file_type()
-            .map(|t| t.is_dir())
-            .unwrap_or(false);
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
         let child_rel = if rel.is_empty() {
             name.clone()
         } else {
@@ -151,7 +145,12 @@ fn required_str(params: &Value, key: &str) -> Result<String, (String, String)> {
         .get(key)
         .and_then(Value::as_str)
         .map(str::to_string)
-        .ok_or_else(|| ("BAD_PARAMS".to_string(), format!("missing string parameter: {key}")))
+        .ok_or_else(|| {
+            (
+                "BAD_PARAMS".to_string(),
+                format!("missing string parameter: {key}"),
+            )
+        })
 }
 
 fn optional_str(params: &Value, key: &str) -> Option<String> {
@@ -182,7 +181,11 @@ mod tests {
     fn open(tag: &str) -> (State, std::path::PathBuf) {
         let dir = temp_workspace(tag);
         let mut st = State::new();
-        let resp = st.dispatch(req(1, "workspace.open", json!({ "path": dir.to_string_lossy() })));
+        let resp = st.dispatch(req(
+            1,
+            "workspace.open",
+            json!({ "path": dir.to_string_lossy() }),
+        ));
         assert!(resp.ok, "open failed: {:?}", resp.error);
         (st, dir)
     }
@@ -213,7 +216,10 @@ mod tests {
         let (mut st, dir) = open("rw");
         let read = st.dispatch(req(2, "file.read", json!({ "path": "src/main.rs" })));
         assert!(read.ok);
-        let hash = read.result.as_ref().unwrap()["hash"].as_str().unwrap().to_string();
+        let hash = read.result.as_ref().unwrap()["hash"]
+            .as_str()
+            .unwrap()
+            .to_string();
 
         let write = st.dispatch(req(
             3,
@@ -247,7 +253,12 @@ mod tests {
     #[test]
     fn refuses_paths_outside_the_workspace() {
         let (mut st, _dir) = open("escape");
-        for bad in ["../secret.txt", "src/../../secret.txt", "C:/Windows/win.ini", "/etc/passwd"] {
+        for bad in [
+            "../secret.txt",
+            "src/../../secret.txt",
+            "C:/Windows/win.ini",
+            "/etc/passwd",
+        ] {
             let resp = st.dispatch(req(9, "file.read", json!({ "path": bad })));
             assert!(!resp.ok, "{bad} should be refused");
             assert_eq!(resp.error.unwrap().code, "BAD_PATH", "{bad}");

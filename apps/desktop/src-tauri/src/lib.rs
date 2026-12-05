@@ -5,12 +5,35 @@
 //! core says. If the core dies, the window stays up: that is the whole point of the
 //! process boundary.
 
+use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
+
+/// Minimal boot log (FR-OBS-001). Written to %LOCALAPPDATA%\gade\boot.log so that a
+/// failure to start the core is diagnosable after the fact, not only on screen.
+fn log(message: &str) {
+    let dir = std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join("gade");
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("boot.log"))
+    {
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let _ = writeln!(file, "{millis} {message}");
+    }
+}
 
 struct Core {
     child: Child,
@@ -60,9 +83,10 @@ fn locate_core() -> Result<PathBuf, String> {
         }
     }
 
-    for profile in ["debug", "release"] {
+    // apps/desktop/src-tauri -> apps/desktop -> apps -> repository root
+    for profile in ["release", "debug"] {
         let candidate = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target")
+            .join("../../../target")
             .join(profile)
             .join(exe_name());
         if candidate.is_file() {
@@ -78,7 +102,14 @@ fn locate_core() -> Result<PathBuf, String> {
 }
 
 fn start_core() -> Result<Core, String> {
-    let path = locate_core()?;
+    let path = match locate_core() {
+        Ok(path) => path,
+        Err(e) => {
+            log(&format!("core not found: {e}"));
+            return Err(e);
+        }
+    };
+    log(&format!("starting core at {}", path.display()));
     let mut child = Command::new(&path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -137,6 +168,7 @@ fn call_blocking(method: &str, params: Value) -> Result<Value, String> {
     match core.call(method, params) {
         Ok(response) => Ok(response),
         Err(e) => {
+            log(&format!("{method} failed: {e}"));
             // Drop the dead process so the next call starts a fresh one.
             *guard = None;
             Err(e)
@@ -165,6 +197,7 @@ fn core_status() -> Value {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    log("window starting");
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![core_call, core_status])

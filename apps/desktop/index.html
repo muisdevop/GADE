@@ -7,6 +7,24 @@
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      // Boot probe: the window title is the one channel that survives a blank webview,
+      // so it reports whether the bundle loaded and whether the Tauri IPC exists.
+      window.addEventListener("error", function (e) {
+        document.title = "GADE ERR " + String(e.message || "unknown").slice(0, 60);
+      });
+      window.addEventListener("unhandledrejection", function (e) {
+        document.title = "GADE REJ " + String(e.reason || "unknown").slice(0, 60);
+      });
+      setTimeout(function () {
+        var root = document.getElementById("root");
+        var mounted = !!(root && root.childElementCount > 0);
+        document.title =
+          "GADE " +
+          (window.__TAURI_INTERNALS__ ? "ipc" : "noipc") +
+          (mounted ? " mounted" : " blank");
+      }, 2500);
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
