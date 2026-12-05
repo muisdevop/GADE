@@ -2,6 +2,7 @@
 name = "gade-platform"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "OS abstraction layer. Every platform-specific call in GADE lives here."
 

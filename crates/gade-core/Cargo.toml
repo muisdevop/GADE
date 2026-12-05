@@ -2,6 +2,7 @@
 name = "gade-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "The workspace host: owns files, journals changes, runs the agent."
 

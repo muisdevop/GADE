@@ -26,18 +26,27 @@ WS_ARG="$(cygpath -m "$WS" 2>/dev/null || echo "$WS")"
   echo '{"id":6,"method":"dir.list","params":{"path":"src"}}'
 } | "$CORE" 2>/dev/null > "$WS/out.jsonl"
 
-python - "$WS/out.jsonl" <<'PY'
-import json, sys, pathlib
-lines = [json.loads(l) for l in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines() if l.strip()]
-by_id = {r["id"]: r for r in lines}
-assert by_id[1]["ok"] and by_id[1]["result"]["protocol"] == 1, "hello"
-assert by_id[2]["ok"], "open"
-assert by_id[3]["ok"] and "fn main" in by_id[3]["result"]["content"], "read"
-assert not by_id[4]["ok"] and by_id[4]["error"]["code"] == "BAD_PATH", "traversal must be refused"
-assert by_id[5]["ok"], "write"
-assert by_id[6]["ok"] and by_id[6]["result"]["entries"][0]["name"] == "main.rs", "list"
-print("smoke: 6/6 requests behaved")
-PY
+# Node is already required for the window; Python is not a project dependency.
+node - "$WS/out.jsonl" <<'JS'
+const fs = require("node:fs");
+const rows = fs
+  .readFileSync(process.argv[2], "utf8")
+  .split("\n")
+  .filter(Boolean)
+  .map((line) => JSON.parse(line));
+const by = Object.fromEntries(rows.map((r) => [r.id, r]));
+const fail = (what) => {
+  console.error(`smoke FAIL: ${what}`);
+  process.exit(1);
+};
+if (!(by[1] && by[1].ok && by[1].result.protocol === 1)) fail("hello");
+if (!(by[2] && by[2].ok)) fail("open");
+if (!(by[3] && by[3].ok && by[3].result.content.includes("fn main"))) fail("read");
+if (!(by[4] && by[4].ok === false && by[4].error.code === "BAD_PATH")) fail("traversal must be refused");
+if (!(by[5] && by[5].ok)) fail("write");
+if (!(by[6] && by[6].ok && by[6].result.entries[0].name === "main.rs")) fail("list");
+console.log("smoke: 6/6 requests behaved");
+JS
 
 echo "--- written file ---"
 cat "$WS/src/main.rs"

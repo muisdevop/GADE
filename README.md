@@ -36,6 +36,7 @@ npm run tauri dev
 
 ```sh
 cargo test                        # core and platform, no window needed
+bash scripts/smoke.sh             # the protocol end to end, no window
 cd apps/desktop && npm run build  # type-check and bundle the window
 ```
 
