@@ -198,11 +198,16 @@ fn provider_failure(err: ureq::Error, api_key: &str) -> String {
     match err {
         ureq::Error::Status(code, response) => {
             let url = response.get_url().to_string();
-            let body = read_limited_body(response);
-            format!(
+            let body = read_body(response, 2048);
+            let mut msg = format!(
                 "provider HTTP {code} {url}: {}",
                 redact_truncate(&body, api_key, 480)
-            )
+            );
+            if code == 401 || code == 403 {
+                msg.push(' ');
+                msg.push_str(&auth_guidance(&url, api_key));
+            }
+            msg
         }
         ureq::Error::Transport(err) => format!(
             "provider HTTP error: {}",
@@ -211,8 +216,66 @@ fn provider_failure(err: ureq::Error, api_key: &str) -> String {
     }
 }
 
-fn read_limited_body(response: ureq::Response) -> String {
-    let mut reader = response.into_reader().take(2048);
+/// 401/403 text for the Qwen Cloud Token Plan. Describes key shape only.
+/// The secret itself is never copied into the message.
+fn auth_guidance(url: &str, api_key: &str) -> String {
+    let token_plan = url.contains("token-plan.maas.qwencloudapi.com");
+    let anthropic = url.contains("/apps/anthropic");
+    let shape = key_shape_hint(api_key);
+    if token_plan {
+        let path = if anthropic {
+            "This request used the Anthropic-compatible path (x-api-key)."
+        } else {
+            "This request used the OpenAI-compatible path (Authorization: Bearer)."
+        };
+        format!(
+            "Qwen Cloud Token Plan rejected this key. Token Plan is Singapore-only and uses its own endpoint (https://token-plan.maas.qwencloudapi.com, no region id in the host) with a dedicated key whose prefix is sk-sp-. Pay-as-you-go keys (sk-ws- or a legacy sk- prefix) and regional hosts such as ap-southeast-1.maas.qwencloudapi.com are a different product and will not authenticate here. {shape} OpenAI-compatible calls use Authorization: Bearer against /compatible-mode/v1. Anthropic-compatible calls use x-api-key against /apps/anthropic, not Bearer. {path} A 401 after the right prefix usually means the key was revoked, copied incompletely, or created while the console was in a region other than Singapore."
+        )
+    } else if url.contains(".maas.qwencloudapi.com")
+        || url.contains(".maas.aliyuncs.com")
+        || url.contains("dashscope")
+    {
+        format!(
+            "Qwen Cloud rejected this key. Pay-as-you-go keys only work on the regional host where they were created, and Token Plan sk-sp- keys only work on token-plan.maas.qwencloudapi.com. Do not mix the two. {shape}"
+        )
+    } else {
+        "The provider rejected this credential. Check that the key matches this endpoint and auth scheme (Bearer for OpenAI-compatible, x-api-key for Anthropic-compatible).".into()
+    }
+}
+
+fn key_shape_hint(api_key: &str) -> &'static str {
+    if api_key.starts_with("sk-sp-") {
+        "The stored key has the Token Plan prefix."
+    } else if api_key.starts_with("sk-ws-") {
+        "The stored key has the pay-as-you-go prefix sk-ws-, not the Token Plan prefix sk-sp-."
+    } else if api_key.starts_with("sk-") {
+        "The stored key has an sk- prefix that is not sk-sp-. That shape is pay-as-you-go or another vendor, not Token Plan."
+    } else if api_key.is_empty() {
+        "No key was sent."
+    } else {
+        "The stored key does not use the Token Plan prefix sk-sp-."
+    }
+}
+
+/// OpenAI Chat Completions body. Token Plan always streams: Qwen Cloud documents
+/// that several models (Qwen3 open-source, QwQ, QVQ, Qwen3.5-Omni, Qwen3-Omni-Flash)
+/// accept only `stream: true`, and Token Plan text chat uses the same compatible-mode API.
+pub fn openai_request_body(endpoint: &str, model: &str, user_text: &str) -> Result<Value, String> {
+    let mut body = build_chat_request("openai", model, user_text)?;
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("stream".into(), Value::Bool(true));
+        if token_plan_host(endpoint) {
+            obj.insert(
+                "stream_options".into(),
+                json!({ "include_usage": true }),
+            );
+        }
+    }
+    Ok(body)
+}
+
+fn read_body(response: ureq::Response, cap: u64) -> String {
+    let mut reader = response.into_reader().take(cap);
     let mut buf = Vec::new();
     match reader.read_to_end(&mut buf) {
         Ok(_) => String::from_utf8_lossy(&buf).into_owned(),
@@ -259,10 +322,7 @@ fn chat_openai_stream(
     user_text: &str,
     on_delta: &mut dyn FnMut(&str),
 ) -> Result<ChatResult, String> {
-    let mut body = build_chat_request("openai", model, user_text)?;
-    if let Some(obj) = body.as_object_mut() {
-        obj.insert("stream".into(), Value::Bool(true));
-    }
+    let body = openai_request_body(endpoint, model, user_text)?;
     let start = Instant::now();
     let url = openai_chat_url(endpoint);
     let mut req = ureq::post(&url)
@@ -274,9 +334,18 @@ fn chat_openai_stream(
     let resp = req
         .send_json(body)
         .map_err(|e| provider_failure(e, api_key))?;
+    let content_type = resp
+        .header("content-type")
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if content_type.contains("application/json") && !content_type.contains("event-stream") {
+        return parse_openai_json(resp, api_key, start);
+    }
     let mut reader = resp.into_reader();
     let buffered = BufReader::new(&mut reader);
     let mut text = String::new();
+    let mut input_tokens = None;
+    let mut output_tokens = None;
     let mut stream_fault: Option<String> = None;
     let mut first_payload = String::new();
     for line in buffered.lines() {
@@ -301,6 +370,15 @@ fn chat_openai_stream(
         if let Some(message) = stream_error_message(&v) {
             stream_fault = Some(message);
             break;
+        }
+        if let Some(prompt) = v.pointer("/usage/prompt_tokens").and_then(|n| n.as_u64()) {
+            input_tokens = Some(prompt);
+        }
+        if let Some(completion) = v
+            .pointer("/usage/completion_tokens")
+            .and_then(|n| n.as_u64())
+        {
+            output_tokens = Some(completion);
         }
         if let Some(delta) = v
             .pointer("/choices/0/delta/content")
@@ -329,10 +407,51 @@ fn chat_openai_stream(
     Ok(ChatResult {
         text,
         latency_ms: start.elapsed().as_millis(),
-        input_tokens: None,
-        output_tokens: None,
+        input_tokens,
+        output_tokens,
         raw: json!({ "streamed": true, "family": "openai" }),
         streamed: true,
+    })
+}
+
+fn parse_openai_json(
+    response: ureq::Response,
+    api_key: &str,
+    start: Instant,
+) -> Result<ChatResult, String> {
+    let body = read_body(response, 65_536);
+    let v: Value = serde_json::from_str(&body).map_err(|_| {
+        format!(
+            "openai response was not SSE or JSON: {}",
+            redact_truncate(&body, api_key, 240)
+        )
+    })?;
+    if let Some(message) = stream_error_message(&v) {
+        return Err(format!(
+            "provider stream error: {}",
+            redact_truncate(&message, api_key, 480)
+        ));
+    }
+    let text = v
+        .pointer("/choices/0/message/content")
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
+        .to_string();
+    if text.is_empty() {
+        return Err(format!(
+            "openai response produced no content: {}",
+            redact_truncate(&body, api_key, 240)
+        ));
+    }
+    Ok(ChatResult {
+        text,
+        latency_ms: start.elapsed().as_millis(),
+        input_tokens: v.pointer("/usage/prompt_tokens").and_then(|n| n.as_u64()),
+        output_tokens: v
+            .pointer("/usage/completion_tokens")
+            .and_then(|n| n.as_u64()),
+        raw: json!({ "streamed": false, "family": "openai" }),
+        streamed: false,
     })
 }
 
@@ -545,5 +664,79 @@ mod tests {
         assert!(err.contains("model_not_found"), "{err}");
         assert!(err.contains("[redacted]"), "{err}");
         assert!(!err.contains(secret), "{err}");
+    }
+
+    #[test]
+    fn token_plan_streams_and_requests_usage() {
+        let endpoint = "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1";
+        let body = openai_request_body(endpoint, "qwen3.7-plus", "hi").unwrap();
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["stream_options"]["include_usage"], true);
+        assert_eq!(body["model"], "qwen3.7-plus");
+        let other = openai_request_body("https://api.openai.com/v1", "gpt-4.1", "hi").unwrap();
+        assert_eq!(other["stream"], true);
+        assert!(other.get("stream_options").is_none());
+    }
+
+    #[test]
+    fn token_plan_401_explains_key_shape_without_echoing_secret() {
+        let secret = "sk-ws-payg-secret-value";
+        let guide = auth_guidance(
+            "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions",
+            secret,
+        );
+        assert!(guide.contains("sk-sp-"), "{guide}");
+        assert!(guide.contains("Singapore"), "{guide}");
+        assert!(guide.contains("Bearer"), "{guide}");
+        assert!(guide.contains("pay-as-you-go prefix"), "{guide}");
+        assert!(guide.contains("OpenAI-compatible path"), "{guide}");
+        assert!(!guide.contains(secret), "{guide}");
+        assert!(!guide.contains("payg-secret-value"), "{guide}");
+        let regional = auth_guidance(
+            "https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1/chat/completions",
+            "sk-sp-plan-secret-value",
+        );
+        assert!(regional.contains("Do not mix"), "{regional}");
+        assert!(!regional.contains("plan-secret-value"), "{regional}");
+    }
+
+    fn configured_qwen_key() -> Option<String> {
+        if let Ok(raw) = std::env::var("GADE_QWEN_API_KEY") {
+            let key = raw.trim().to_string();
+            if !key.is_empty() && !gade_platform::secrets::looks_like_error_secret(&key) {
+                return Some(key);
+            }
+        }
+        match gade_platform::secrets::get("provider-qwencloud") {
+            Ok(Some(key)) if !gade_platform::secrets::looks_like_error_secret(&key) => Some(key),
+            _ => None,
+        }
+    }
+
+    #[test]
+    #[ignore = "live Token Plan call; set GADE_QWEN_API_KEY or the provider-qwencloud keystore entry"]
+    fn live_token_plan_if_configured() {
+        let key = configured_qwen_key();
+        let Some(key) = key else {
+            eprintln!("live Token Plan skipped: no GADE_QWEN_API_KEY and no usable keystore entry");
+            return;
+        };
+        let result = chat(
+            "openai",
+            "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+            "qwen3.7-plus",
+            &key,
+            "Reply with the single word pong.",
+        );
+        match result {
+            Ok(chat) => {
+                assert!(!chat.text.trim().is_empty());
+                assert!(chat.streamed || !chat.text.is_empty());
+            }
+            Err(err) => {
+                assert!(!err.contains(&key), "{err}");
+                panic!("live Token Plan chat failed: {err}");
+            }
+        }
     }
 }
