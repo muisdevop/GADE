@@ -38,6 +38,18 @@ import {
   IconSend,
   IconSettings,
 } from "./icons";
+import {
+  AccessMenu,
+  AddActionModal,
+  ContextMeter,
+  Inspector,
+  SettingsShell,
+  TaskBrowser,
+  WorkspaceModal,
+  loadActions,
+  saveActions,
+  type QuickAction,
+} from "./qoderPanels";
 
 const CodeEditor = lazy(() => import("./lib/editor"));
 
@@ -281,6 +293,10 @@ export default function App() {
   const [heatCells, setHeatCells] = useState(() => heatmapDays());
   const [taskSearch, setTaskSearch] = useState("");
   const [modeGate, setModeGate] = useState<AutonomyMode | null>(null);
+  const [wsModal, setWsModal] = useState(false);
+  const [actionModal, setActionModal] = useState(false);
+  const [actions, setActions] = useState<QuickAction[]>(() => loadActions());
+  const [accountOpen, setAccountOpen] = useState(false);
   const [coreDown, setCoreDown] = useState(false);
   const [execTier, setExecTier] = useState("direct");
   const [worktrees, setWorktrees] = useState<{ path: string; branch?: string }[]>([]);
@@ -1515,6 +1531,8 @@ export default function App() {
   void pickedHunkPos;
   void execTier;
   void problems;
+  void openNewWindow;
+  void setKeymapMode;
   const shellHome = shellArea === "home" || (forceHome && shellArea === "task" && chat.length === 0);
   const showReview = rightPane != null;
   const taskTitle =
@@ -1628,17 +1646,10 @@ export default function App() {
         )}
       </div>
       <div className="composer-meta">
-        <select
-          aria-label="Access mode"
-          className={`composer-chip access-chip${mode === "full" ? " full" : ""}`}
-          value={mode}
-          onChange={(e) => void changeMode(e.target.value as AutonomyMode)}
-        >
-          <option value="chat">Chat only</option>
-          <option value="review">Ask every time</option>
-          <option value="semi">Auto approve</option>
-          <option value="full">Full access</option>
-        </select>
+        <button type="button" className="icon-btn" title="Add action" onClick={() => setActionModal(true)}>
+          <IconPlus />
+        </button>
+        <AccessMenu mode={mode} onPick={(next) => void changeMode(next)} />
         <select
           aria-label="Model"
           className="composer-chip"
@@ -1768,7 +1779,7 @@ export default function App() {
           type="button"
           className={`rail-btn${shellArea === "settings" ? " active" : ""}`}
           title="Settings"
-          onClick={() => setShellArea("settings")}
+          onClick={() => setAccountOpen((v) => !v)}
         >
           <IconSettings />
         </button>
@@ -1987,55 +1998,38 @@ export default function App() {
         )}
 
         {shellArea === "settings" && (
-          <div className="area-pane">
-            <h1 className="area-title">Settings</h1>
-            <ProviderChrome configured={false} providerId={providerDefault} forceOpen>
-              <input
-                type="password"
-                value={providerKey}
-                onChange={(e) => setProviderKey(e.target.value)}
-                placeholder="Token Plan key (sk-sp-…)"
-                aria-label="Qwen API key"
-                autoComplete="off"
-                spellCheck={false}
-                disabled={providerBusy !== null}
-              />
-              <div className="provider-actions">
-                {modelOptions.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    disabled={providerBusy !== null}
-                    onClick={() => void saveProvider(preset)}
-                  >
-                    {providerBusy === preset.id ? "Saving…" : presetActionLabel(preset)}
+          <SettingsShell
+            onBack={() => setShellArea(chat.length ? "task" : "home")}
+            models={
+              <ProviderChrome configured={false} providerId={providerDefault} forceOpen>
+                <input
+                  type="password"
+                  value={providerKey}
+                  onChange={(e) => setProviderKey(e.target.value)}
+                  placeholder="Token Plan key (sk-sp-…)"
+                  aria-label="Qwen API key"
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={providerBusy !== null}
+                />
+                <div className="provider-actions">
+                  {modelOptions.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={providerBusy !== null}
+                      onClick={() => void saveProvider(preset)}
+                    >
+                      {providerBusy === preset.id ? "Saving…" : presetActionLabel(preset)}
+                    </button>
+                  ))}
+                  <button type="button" disabled={providerBusy !== null} onClick={() => void clearQwenKey()}>
+                    {providerBusy === "clear-qwen" ? "Clearing…" : "Clear Qwen key"}
                   </button>
-                ))}
-                <button type="button" disabled={providerBusy !== null} onClick={() => void clearQwenKey()}>
-                  {providerBusy === "clear-qwen" ? "Clearing…" : "Clear Qwen key"}
-                </button>
-              </div>
-              <p className="hint">
-                Keys live in the OS keystore via the GADE desktop window (not the Vite browser tab).
-              </p>
-            </ProviderChrome>
-            <div className="settings-block">
-              <label className="more-field">
-                Keymap{" "}
-                <select value={keymap} onChange={(e) => void setKeymapMode(e.target.value as KeymapMode)}>
-                  <option value="default">Default</option>
-                  <option value="vim">Vim</option>
-                  <option value="emacs">Emacs</option>
-                </select>
-              </label>
-              <label className="minimap-tog">
-                <input type="checkbox" checked={minimap} onChange={(e) => setMinimap(e.target.checked)} /> Minimap
-              </label>
-              <button type="button" onClick={() => void openNewWindow()}>
-                New window
-              </button>
-            </div>
-          </div>
+                </div>
+              </ProviderChrome>
+            }
+          />
         )}
 
         {(shellArea === "home" || shellArea === "task") && shellHome && (
@@ -2080,6 +2074,7 @@ export default function App() {
                 {boundWorktree ? ` · ${baseName(boundWorktree)}` : " · Local"}
               </span>
             </div>
+            <div className="task-split">
             <div className="transcript">
               {chat.map((m, i) => (
                 <div key={i} className={`bubble bubble-${m.role}`}>
@@ -2172,6 +2167,29 @@ export default function App() {
                 </div>
               )}
             </div>
+            <Inspector
+              skills={["gade-core"]}
+              reads={chat.flatMap((m) => m.content.match(/https?:\/\/\S+/g) ?? []).slice(-8)}
+              sources={proposals.map((p) => p.path)}
+            />
+            </div>
+            {actions.length > 0 && (
+              <div className="action-row">
+                {actions.map((action) => (
+                  <button
+                    key={action.id}
+                    type="button"
+                    onClick={() => {
+                      setTermInput(action.command);
+                      setDock("terminal");
+                      setStatus({ kind: "ok", text: `Action · ${action.name}` });
+                    }}
+                  >
+                    {action.name}
+                  </button>
+                ))}
+              </div>
+            )}
             {composer}
           </div>
         )}
@@ -2268,33 +2286,7 @@ export default function App() {
                 </button>
               </div>
             )}
-            {rightPane === "browser" && (
-              <div className="area-pane">
-                <h2 className="area-sub">Browse the web in this task</h2>
-                <p className="muted">
-                  Enter a URL or an absolute file path. Sign-in state is stored separately per device
-                  (stub — open in system browser for now).
-                </p>
-                <form
-                  className="search-bar"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const fd = new FormData(e.currentTarget);
-                    const url = String(fd.get("url") ?? "").trim();
-                    if (url) void openNewWindow().catch(() => undefined);
-                    setStatus({
-                      kind: "ok",
-                      text: url ? `Browser stub · ${url}` : "Enter a URL",
-                    });
-                  }}
-                >
-                  <input name="url" placeholder="Enter a URL, for example localhost:3000" />
-                  <button type="submit" className="primary">
-                    Open
-                  </button>
-                </form>
-              </div>
-            )}
+            {rightPane === "browser" && <TaskBrowser />}
             {rightPane === "files" && (
               <div className="sidebar" style={{ display: "flex", flex: 1, border: "none" }}>
                 <div className="sidebar-head">
@@ -2488,12 +2480,14 @@ export default function App() {
           <button type="button" className="linkish" onClick={() => toggleDock("terminal")}>
             Terminal
           </button>
-          <span className="context-meter" title="Rough context use from chat length">
-            {contextPct}%
-            <span className="bar">
-              <span style={{ width: `${contextPct}%` }} />
-            </span>
-          </span>
+          <button type="button" className="linkish" onClick={() => setWsModal(true)}>
+            New workspace
+          </button>
+          <ContextMeter
+            pct={contextPct}
+            chatChars={chat.reduce((n, m) => n + m.content.length, 0)}
+            systemGuess={8}
+          />
           <details
             className="status-more"
             onToggle={(event) => {
@@ -2587,6 +2581,68 @@ export default function App() {
               }}
             >
               Take disk
+            </button>
+          </div>
+        </div>
+      )}
+      {wsModal && (
+        <WorkspaceModal
+          onClose={() => setWsModal(false)}
+          onCreate={() => {
+            setWsModal(false);
+            void openFolder();
+          }}
+        />
+      )}
+      {actionModal && (
+        <AddActionModal
+          onClose={() => setActionModal(false)}
+          onSave={(action) => {
+            const next = [action, ...actions];
+            setActions(next);
+            saveActions(next);
+            setActionModal(false);
+            setStatus({ kind: "ok", text: `Saved action · ${action.name}` });
+          }}
+        />
+      )}
+      {accountOpen && (
+        <div className="account-menu">
+          <button type="button" onClick={() => { setAccountOpen(false); setShellArea("settings"); }}>
+            Settings
+          </button>
+          <button type="button" onClick={() => { setAccountOpen(false); setShellArea("attention"); }}>
+            My Attention
+          </button>
+          <button type="button" onClick={() => setAccountOpen(false)}>
+            Close
+          </button>
+        </div>
+      )}
+      {dock === "terminal" && (
+        <div className="bottom-term">
+          <div className="term-head">
+            <span>Terminal · Local</span>
+            <button type="button" onClick={() => toggleDock("terminal")}>
+              ×
+            </button>
+          </div>
+          <pre className="term-out">{termOut || "Ready."}</pre>
+          <div className="term-input">
+            <input
+              value={termInput}
+              onChange={(e) => setTermInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void runTerminal();
+                }
+              }}
+              placeholder="npm test"
+              disabled={!root}
+            />
+            <button type="button" disabled={!root} onClick={() => void runTerminal()}>
+              Run
             </button>
           </div>
         </div>
