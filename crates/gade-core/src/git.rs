@@ -253,6 +253,159 @@ pub fn redact_git(input: &str) -> String {
     }
 }
 
+pub fn worktree_list(cwd: &Path) -> Result<Value, String> {
+    if !is_repo(cwd) {
+        return Ok(json!({ "repo": false, "worktrees": [] }));
+    }
+    let (code, stdout, stderr) = git(cwd, &["worktree", "list", "--porcelain"])?;
+    if code != 0 {
+        return Err(format!("git worktree list failed: {stderr}"));
+    }
+    let mut worktrees = Vec::new();
+    let mut path = String::new();
+    let mut head = String::new();
+    let mut branch = String::new();
+    let push = |worktrees: &mut Vec<Value>, path: &mut String, head: &mut String, branch: &mut String| {
+        if path.is_empty() {
+            return;
+        }
+        worktrees.push(json!({
+            "path": path.clone(),
+            "head": head.clone(),
+            "branch": branch.clone(),
+        }));
+        path.clear();
+        head.clear();
+        branch.clear();
+    };
+    for line in stdout.lines() {
+        if line.is_empty() {
+            push(&mut worktrees, &mut path, &mut head, &mut branch);
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("worktree ") {
+            push(&mut worktrees, &mut path, &mut head, &mut branch);
+            path = rest.to_string();
+        } else if let Some(rest) = line.strip_prefix("HEAD ") {
+            head = rest.to_string();
+        } else if let Some(rest) = line.strip_prefix("branch ") {
+            branch = rest.trim_start_matches("refs/heads/").to_string();
+        } else if line == "detached" {
+            branch = "detached".into();
+        }
+    }
+    push(&mut worktrees, &mut path, &mut head, &mut branch);
+    Ok(json!({ "repo": true, "worktrees": worktrees }))
+}
+
+pub fn worktree_add(cwd: &Path, name: &str) -> Result<Value, String> {
+    if !is_repo(cwd) {
+        return Err("not a git repository".into());
+    }
+    validate_worktree_name(name)?;
+    ensure_exclude(cwd, ".gade/worktrees/")?;
+    std::fs::create_dir_all(cwd.join(".gade").join("worktrees")).map_err(|e| e.to_string())?;
+    let rel = format!(".gade/worktrees/{name}");
+    let dest = cwd.join(".gade").join("worktrees").join(name);
+    if dest.exists() {
+        return Err(format!("worktree path already exists: {rel}"));
+    }
+    let branch = format!("gade/{name}");
+    let (code, stdout, stderr) = git(cwd, &["worktree", "add", "-b", &branch, &rel, "HEAD"])?;
+    if code != 0 {
+        return Err(format!("git worktree add failed: {}", stderr.trim()));
+    }
+    let abs = dest.canonicalize().unwrap_or(dest);
+    Ok(json!({
+        "path": abs,
+        "relative": rel,
+        "branch": branch,
+        "output": stdout.trim(),
+    }))
+}
+
+pub fn worktree_remove(cwd: &Path, path: &str, force: bool) -> Result<Value, String> {
+    if !is_repo(cwd) {
+        return Err("not a git repository".into());
+    }
+    let target = managed_worktree(cwd, path)?;
+    let shown = target.to_string_lossy().to_string();
+    let (code, _, stderr) = if force {
+        git(cwd, &["worktree", "remove", "--force", "--", &shown])?
+    } else {
+        git(cwd, &["worktree", "remove", "--", &shown])?
+    };
+    if code != 0 {
+        return Err(format!("git worktree remove failed: {}", stderr.trim()));
+    }
+    Ok(json!({ "removed": shown, "force": force }))
+}
+
+pub fn ensure_exclude(cwd: &Path, line: &str) -> Result<(), String> {
+    if !is_repo(cwd) {
+        return Ok(());
+    }
+    let (code, stdout, stderr) = git(cwd, &["rev-parse", "--git-path", "info/exclude"])?;
+    if code != 0 {
+        return Err(format!("git exclude path failed: {stderr}"));
+    }
+    let raw = stdout.trim();
+    let path = {
+        let parsed = Path::new(raw);
+        if parsed.is_absolute() {
+            parsed.to_path_buf()
+        } else {
+            cwd.join(parsed)
+        }
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+    if text.lines().any(|existing| existing.trim() == line) {
+        return Ok(());
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(line);
+    text.push('\n');
+    std::fs::write(path, text).map_err(|e| e.to_string())
+}
+
+fn validate_worktree_name(name: &str) -> Result<(), String> {
+    if !(1..=40).contains(&name.len()) {
+        return Err("worktree name must be 1-40 characters".into());
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("worktree name must be ascii letters, digits, '-' or '_'".into());
+    }
+    Ok(())
+}
+
+fn managed_worktree(cwd: &Path, path: &str) -> Result<std::path::PathBuf, String> {
+    let root = cwd.canonicalize().map_err(|e| e.to_string())?;
+    let candidate = {
+        let parsed = Path::new(path);
+        if parsed.is_absolute() {
+            parsed.to_path_buf()
+        } else {
+            root.join(parsed)
+        }
+    };
+    let canon = candidate
+        .canonicalize()
+        .map_err(|e| format!("worktree path: {e}"))?;
+    let managed = root.join(".gade").join("worktrees");
+    if !canon.starts_with(&managed) {
+        return Err("only worktrees under .gade/worktrees can be removed".into());
+    }
+    Ok(canon)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,5 +417,38 @@ mod tests {
         let clean = redact_git(raw);
         assert!(!clean.contains("supersecret-token"));
         assert!(clean.contains("https://***@"));
+    }
+
+    #[test]
+    fn worktree_add_list_remove_stays_inside_workspace() {
+        let dir = std::env::temp_dir().join(format!(
+            "gade-wt-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init"]).unwrap();
+        git(&dir, &["config", "user.email", "t@example.com"]).unwrap();
+        git(&dir, &["config", "user.name", "t"]).unwrap();
+        std::fs::write(dir.join("README"), "hi\n").unwrap();
+        git(&dir, &["add", "README"]).unwrap();
+        git(&dir, &["commit", "-m", "init"]).unwrap();
+        let added = worktree_add(&dir, "agent_a").unwrap();
+        let path = added["path"].as_str().unwrap();
+        let norm = path.replace('/', "\\").to_lowercase();
+        assert!(
+            norm.contains(".gade\\worktrees\\agent_a"),
+            "{added}"
+        );
+        let listed = worktree_list(&dir).unwrap();
+        assert!(listed["worktrees"].as_array().unwrap().len() >= 2, "{listed}");
+        let outside = worktree_remove(&dir, dir.to_str().unwrap(), false);
+        assert!(outside.is_err());
+        worktree_remove(&dir, path, true).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

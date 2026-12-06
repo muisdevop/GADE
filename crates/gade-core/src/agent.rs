@@ -219,7 +219,8 @@ pub fn mode_capabilities(mode: &str) -> Value {
         "commands_ask": matches!(mode, "review" | "semi"),
         "commands_allow": mode == "full",
         "exec_tier": "direct",
-        "sandboxed_available": false,
+        "sandboxed_available": gade_platform::sandbox::available(),
+        "sandboxed_status": gade_platform::sandbox::STATUS_CODE,
     })
 }
 

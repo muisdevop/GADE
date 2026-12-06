@@ -60,9 +60,23 @@ impl State {
     pub(crate) fn index_retrieve(&mut self, params: &Value) -> Result<Value, (String, String)> {
         let query = required_str(params, "query")?;
         let limit = params.get("limit").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
-        let hits = gade_index::retrieve(self.workspace()?.db.conn(), &query, limit)
+        let explicit = params
+            .get("semantic")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let semantic = explicit || gade_index::embed_env_enabled();
+        let hits = gade_index::retrieve_with(self.workspace()?.db.conn(), &query, limit, semantic)
             .map_err(index_fault)?;
-        Ok(json!({ "query": query, "hits": hits }))
+        Ok(json!({
+            "query": query,
+            "hits": hits,
+            "embed": {
+                "enabled": semantic,
+                "kind": if semantic { "char-ngram" } else { "off" },
+                "model": null,
+                "note": "Character n-gram overlap is a stand-in. A local embedding model is not bundled. Pass semantic:true or set GADE_EMBEDDINGS=1. True vector embeddings can replace this scorer later without changing index.retrieve.",
+            }
+        }))
     }
 
     pub(crate) fn index_wait(&mut self, params: &Value) -> Result<Value, (String, String)> {

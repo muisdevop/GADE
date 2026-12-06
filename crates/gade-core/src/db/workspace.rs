@@ -289,6 +289,36 @@ impl WorkspaceDb {
         Ok(id)
     }
 
+    pub fn set_session_worktree(&self, id: &str, path: &str) -> Result<(), Fault> {
+        let n = self
+            .conn
+            .execute(
+                "UPDATE sessions SET worktree = ?1 WHERE id = ?2",
+                rusqlite::params![path, id],
+            )
+            .map_err(|e| ("IO".to_string(), e.to_string()))?;
+        if n == 0 {
+            return Err(("NO_SESSION".into(), format!("unknown session {id}")));
+        }
+        Ok(())
+    }
+
+    pub fn session_worktree(&self, id: &str) -> Result<Option<String>, Fault> {
+        let found = self
+            .conn
+            .query_row(
+                "SELECT worktree FROM sessions WHERE id = ?1",
+                [id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(|e| ("IO".to_string(), e.to_string()))?;
+        match found {
+            Some(path) => Ok(path),
+            None => Err(("NO_SESSION".into(), format!("unknown session {id}"))),
+        }
+    }
+
     pub fn mark_journal_applied(&self, id: &str, result: &Value) -> Result<(), Fault> {
         let json = serde_json::to_string(result).map_err(|e| ("IO".to_string(), e.to_string()))?;
         self.conn
@@ -986,6 +1016,7 @@ fn migrate(conn: &Connection) -> Result<(), Fault> {
     // Additive columns (ignore if already present).
     let _ = conn.execute("ALTER TABLE journal ADD COLUMN session TEXT", []);
     let _ = conn.execute("ALTER TABLE messages ADD COLUMN meta TEXT", []);
+    let _ = conn.execute("ALTER TABLE sessions ADD COLUMN worktree TEXT", []);
     gade_index::apply_schema(conn).map_err(|e| ("IO".to_string(), e))?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS snapshots (

@@ -4,7 +4,10 @@
 //! runs [`reconcile`] and [`upsert_file`] on a background worker. Reads
 //! ([`status`], [`retrieve`], [`symbols`]) take a SQLite connection the caller owns.
 
+mod embed;
 mod extract;
+
+pub use embed::embed_env_enabled;
 
 use gade_platform::content_hash;
 use ignore::WalkBuilder;
@@ -372,7 +375,18 @@ pub fn references(conn: &Connection, name: &str) -> Result<Vec<Value>, String> {
 }
 
 /// Hybrid rank: BM25 lexical + symbol-name overlap + call/import expansion + recency.
+/// Character n-grams are included only when `GADE_EMBEDDINGS` is set.
 pub fn retrieve(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Value>, String> {
+    retrieve_with(conn, query, limit, embed_env_enabled())
+}
+
+/// Same ranker as [`retrieve`], with the n-gram scorer forced on or off.
+pub fn retrieve_with(
+    conn: &Connection,
+    query: &str,
+    limit: usize,
+    semantic: bool,
+) -> Result<Vec<Value>, String> {
     let limit = limit.clamp(1, 50);
     let mut hits: HashMap<(String, i64), Hit> = HashMap::new();
     if let Some(expr) = match_expr(query) {
@@ -422,6 +436,9 @@ pub fn retrieve(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Valu
                 }
             }
         }
+    }
+    if semantic {
+        fuse_char_ngrams(conn, query, &mut hits)?;
     }
     apply_recency(conn, &mut hits)?;
     let mut ranked: Vec<Hit> = hits.into_values().collect();
@@ -689,6 +706,53 @@ fn merge(hits: &mut HashMap<(String, i64), Hit>, path: String, line: i64, score:
     if !entry.reasons.iter().any(|r| r == reason) {
         entry.reasons.push(reason.to_string());
     }
+}
+
+fn fuse_char_ngrams(
+    conn: &Connection,
+    query: &str,
+    hits: &mut HashMap<(String, i64), Hit>,
+) -> Result<(), String> {
+    let query = query.trim();
+    if query.chars().count() < 3 {
+        return Ok(());
+    }
+    let mut stmt = conn
+        .prepare("SELECT path, body FROM index_fts LIMIT 40")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    for row in rows {
+        let (path, body) = row.map_err(|e| e.to_string())?;
+        if is_sensitive_path(&path) {
+            continue;
+        }
+        let sample: String = body.chars().take(12_000).collect();
+        let score = embed::cosine_ngram(query, &sample);
+        if score < 0.2 {
+            continue;
+        }
+        let line = best_ngram_line(&sample, query);
+        merge(hits, path, line, 0.45 * score, "ngram");
+    }
+    Ok(())
+}
+
+fn best_ngram_line(body: &str, query: &str) -> i64 {
+    let mut best_line = 1i64;
+    let mut best = 0.0;
+    for (index, line) in body.lines().take(80).enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let score = embed::cosine_ngram(query, line);
+        if score > best {
+            best = score;
+            best_line = (index as i64) + 1;
+        }
+    }
+    best_line
 }
 
 fn apply_recency(conn: &Connection, hits: &mut HashMap<(String, i64), Hit>) -> Result<(), String> {

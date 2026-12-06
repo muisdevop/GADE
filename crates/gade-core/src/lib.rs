@@ -1,5 +1,6 @@
 //! Request dispatch. Deliberately free of transport I/O so it can be tested without a process.
 
+pub mod acp;
 pub mod agent;
 pub mod db;
 mod diagnostics;
@@ -354,7 +355,8 @@ impl State {
                 "tier": "direct",
                 "default_tier": "direct",
                 "sandboxed_available": gade_platform::sandbox::available(),
-                "sandboxed_status": "upcoming",
+                "sandboxed_status": gade_platform::sandbox::STATUS_CODE,
+                "enforced": gade_platform::sandbox::capability(),
                 "note": gade_platform::sandbox::STATUS,
                 "direct_ack": self.direct_ack,
                 "timeout_secs": tools::EXEC_TIMEOUT_SECS,
@@ -436,6 +438,44 @@ impl State {
                     &json!({ "message": message }),
                 )?;
                 Ok(out)
+            }
+            "git.worktree.list" => {
+                let root = self.workspace()?.ws.root().to_path_buf();
+                git::worktree_list(&root).map_err(|e| ("GIT".into(), e))
+            }
+            "git.worktree.add" => {
+                let name = required_str(&params, "name")?;
+                let root = self.workspace()?.ws.root().to_path_buf();
+                let out = git::worktree_add(&root, &name).map_err(|e| ("GIT".into(), e))?;
+                let session = self.workspace()?.session_id.clone();
+                self.audit(
+                    "git.worktree.add",
+                    Some(&session),
+                    "worktree add",
+                    &json!({ "name": name, "path": out.get("path") }),
+                )?;
+                Ok(out)
+            }
+            "git.worktree.remove" => {
+                let path = required_str(&params, "path")?;
+                let root = self.workspace()?.ws.root().to_path_buf();
+                let force = params
+                    .get("force")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                git::worktree_remove(&root, &path, force).map_err(|e| ("GIT".into(), e))
+            }
+            "acp.hello" | "acp.handshake" => Ok(acp::handshake(&params)),
+            "acp.session" => {
+                let opened = self.workspace()?;
+                let session = opened.session_id.clone();
+                let project = opened.project_id.clone();
+                let worktree = opened.db.session_worktree(&session)?;
+                Ok(acp::session_view(
+                    &session,
+                    &project,
+                    worktree.as_deref(),
+                ))
             }
 
             "memory.get" => {
@@ -640,12 +680,6 @@ impl State {
                 if let Some(reason) = policy::denied_command(&command) {
                     return Err(("DENIED".into(), reason));
                 }
-                if params.get("tier").and_then(|v| v.as_str()) == Some("sandboxed") {
-                    return Err((
-                        "SANDBOX_UNAVAILABLE".into(),
-                        gade_platform::sandbox::UNAVAILABLE.into(),
-                    ));
-                }
                 let mode = self.workspace()?.db.mode()?;
                 if mode == "chat" {
                     return Err(("DENIED".into(), "terminal.run denied in chat mode".into()));
@@ -653,31 +687,45 @@ impl State {
                 if matches!(mode.as_str(), "review" | "semi") {
                     // Route through approval policy as R2 exec.
                     let session = self.workspace()?.session_id.clone();
+                    let tier = params
+                        .get("tier")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("direct");
                     match self.invoke_tool(
                         &mode,
                         &session,
                         "exec",
-                        json!({ "command": command }),
+                        json!({ "command": command, "tier": tier }),
                     )? {
                         ToolOutcome::Ran(v) => Ok(v),
                         ToolOutcome::Pending(a) => Ok(json!({ "pending_approval": a })),
                         ToolOutcome::Denied(reason) => Err(("DENIED".into(), reason)),
                     }
                 } else {
-                    let root = self.workspace()?.ws.root().to_path_buf();
+                    let root = self.resolve_exec_dir(optional_str(&params, "worktree").as_deref(), None)?;
                     let session = self.workspace()?.session_id.clone();
+                    let tier = params
+                        .get("tier")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("direct");
+                    let sandboxed = tier == "sandboxed";
                     self.emit(
                         "execution.started",
                         None,
-                        json!({ "command": command, "tier": "direct" }),
+                        json!({ "command": command, "tier": if sandboxed { "sandboxed" } else { "direct" } }),
                     )?;
-                    let use_pty = params.get("pty").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let use_pty = !sandboxed
+                        && params.get("pty").and_then(|v| v.as_bool()).unwrap_or(true);
                     let timeout_secs = params
                         .get("timeout_secs")
                         .and_then(|v| v.as_u64())
                         .unwrap_or(tools::EXEC_TIMEOUT_SECS);
                     let cancel = Arc::clone(&self.cancelled);
-                    let out = if use_pty {
+                    let out = if sandboxed {
+                        let _ = git::ensure_exclude(&root, ".gade/sandbox/");
+                        gade_platform::sandbox::run(&root, &command, timeout_secs, Some(&cancel))
+                            .map_err(|e| ("EXEC".into(), e))?
+                    } else if use_pty {
                         gade_platform::pty::run_command(&root, &command)
                             .map_err(|e| ("EXEC".into(), e))?
                     } else {
@@ -690,7 +738,7 @@ impl State {
                         json!({
                             "exit_code": out.get("exit_code"),
                             "timed_out": out.get("timed_out"),
-                            "tier": "direct",
+                            "tier": out.get("tier").and_then(|v| v.as_str()).unwrap_or(if sandboxed { "sandboxed" } else { "direct" }),
                             "pty": out.get("pty").and_then(|v| v.as_bool()).unwrap_or(false),
                         }),
                     )?;
@@ -698,7 +746,7 @@ impl State {
                         "terminal.run",
                         Some(&session),
                         "terminal command",
-                        &json!({ "command": command, "tier": "direct", "pty": use_pty }),
+                        &json!({ "command": command, "tier": if sandboxed { "sandboxed" } else { "direct" }, "pty": use_pty }),
                     )?;
                     Ok(out)
                 }
@@ -819,12 +867,37 @@ impl State {
 
             "session.create" => {
                 let kind = optional_str(&params, "kind").unwrap_or_else(|| "agent".into());
+                let worktree = optional_str(&params, "worktree");
+                let bound = if let Some(path) = worktree.as_deref() {
+                    Some(self.checked_worktree(path)?)
+                } else {
+                    None
+                };
                 let id = self.workspace()?.db.create_session(&kind)?;
+                if let Some(path) = bound.as_ref() {
+                    self.workspace()?
+                        .db
+                        .set_session_worktree(&id, &path.to_string_lossy())?;
+                }
                 let lease = self.workspace()?.db.write_lease()?;
                 Ok(json!({
                     "session": id,
                     "lease": lease,
                     "can_write": lease.as_deref() == Some(id.as_str()),
+                    "worktree": bound,
+                }))
+            }
+
+            "session.bind" => {
+                let id = required_str(&params, "session")?;
+                let path = self.checked_worktree(&required_str(&params, "worktree")?)?;
+                self.workspace()?
+                    .db
+                    .set_session_worktree(&id, &path.to_string_lossy())?;
+                Ok(json!({
+                    "session": id,
+                    "worktree": path,
+                    "can_write": false,
                 }))
             }
 
@@ -1060,6 +1133,13 @@ impl State {
 
     fn agent_send(&mut self, params: Value) -> Result<Value, (String, String)> {
         let text = required_str(&params, "text")?;
+        let worktree_hint = optional_str(&params, "worktree");
+        let session_hint = optional_str(&params, "session");
+        let exec_at = if worktree_hint.is_some() || session_hint.is_some() {
+            Some(self.resolve_exec_dir(worktree_hint.as_deref(), session_hint.as_deref())?)
+        } else {
+            None
+        };
         self.cancelled.store(false, Ordering::SeqCst);
         self.turn_allow.clear();
         let (mode, root, excludes, session) = {
@@ -1210,7 +1290,21 @@ impl State {
         let mut tool_result = None;
         let mut approval = None;
         if let Some(tool) = turn.tool {
-            match self.invoke_tool(&mode, &session, &tool.name, tool.args)? {
+            let mut args = tool.args;
+            if tool.name == "exec" {
+                if let Some(dir) = exec_at.as_ref() {
+                    let main = self.workspace()?.ws.root().to_path_buf();
+                    if dir != &main {
+                        if let Some(obj) = args.as_object_mut() {
+                            obj.insert(
+                                "cwd".into(),
+                                json!(dir.to_string_lossy().to_string()),
+                            );
+                        }
+                    }
+                }
+            }
+            match self.invoke_tool(&mode, &session, &tool.name, args)? {
                 ToolOutcome::Ran(v) => {
                     let _ = self.record_tool_body(&session, &tool.name, &v);
                     links.push(json!({
@@ -1413,10 +1507,17 @@ impl State {
         name: &str,
         args: Value,
     ) -> Result<Value, (String, String)> {
+        let shown_tier = if name == "exec"
+            && args.get("tier").and_then(|v| v.as_str()) == Some("sandboxed")
+        {
+            "sandboxed"
+        } else {
+            "direct"
+        };
         self.emit(
             "tool.started",
             None,
-            json!({ "tool": name, "args": args, "tier": "direct" }),
+            json!({ "tool": name, "args": args, "tier": shown_tier }),
         )?;
         let result = match name {
             "exec" => {
@@ -1427,20 +1528,28 @@ impl State {
                 if let Some(reason) = policy::denied_command(&command) {
                     return Err(("DENIED".into(), reason));
                 }
-                if args.get("tier").and_then(|v| v.as_str()) == Some("sandboxed") {
-                    return Err((
-                        "SANDBOX_UNAVAILABLE".into(),
-                        gade_platform::sandbox::UNAVAILABLE.into(),
-                    ));
-                }
                 let timeout_secs = args
                     .get("timeout_secs")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(tools::EXEC_TIMEOUT_SECS);
-                let root = self.workspace()?.ws.root().to_path_buf();
+                let hint = args
+                    .get("cwd")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| args.get("worktree").and_then(|v| v.as_str()));
+                let root = self.resolve_exec_dir(hint, None)?;
                 let cancel = Arc::clone(&self.cancelled);
-                run_exec_timed(&root, &command, timeout_secs, Some(&cancel))
-                    .map_err(|e| ("EXEC".into(), e))?
+                let sandboxed = args.get("tier").and_then(|v| v.as_str()) == Some("sandboxed");
+                if sandboxed {
+                    let _ = git::ensure_exclude(
+                        self.workspace()?.ws.root(),
+                        ".gade/sandbox/",
+                    );
+                    gade_platform::sandbox::run(&root, &command, timeout_secs, Some(&cancel))
+                        .map_err(|e| ("EXEC".into(), e))?
+                } else {
+                    run_exec_timed(&root, &command, timeout_secs, Some(&cancel))
+                        .map_err(|e| ("EXEC".into(), e))?
+                }
             }
             "read_file" => {
                 let path = required_str(&args, "path")?;
@@ -1955,6 +2064,70 @@ impl State {
         }
     }
 
+    fn resolve_exec_dir(
+        &self,
+        hint: Option<&str>,
+        session: Option<&str>,
+    ) -> Result<std::path::PathBuf, (String, String)> {
+        let root = self.workspace()?.ws.root().to_path_buf();
+        let stored = if hint.is_none() {
+            if let Some(session) = session.filter(|value| !value.is_empty()) {
+                self.workspace()?.db.session_worktree(session)?
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let chosen = hint
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or(stored);
+        let Some(chosen) = chosen else {
+            return Ok(root);
+        };
+        if let Ok(canon_root) = root.canonicalize() {
+            let candidate = {
+                let path = std::path::PathBuf::from(&chosen);
+                if path.is_absolute() {
+                    path
+                } else {
+                    root.join(path)
+                }
+            };
+            if let Ok(canon) = candidate.canonicalize() {
+                if canon == canon_root {
+                    return Ok(root);
+                }
+                let managed = canon_root.join(".gade").join("worktrees");
+                if canon.starts_with(&managed) && canon.is_dir() {
+                    return Ok(canon);
+                }
+            }
+        }
+        Err((
+            "DENIED".into(),
+            "exec directory must be the workspace or a worktree under .gade/worktrees".into(),
+        ))
+    }
+
+    fn checked_worktree(&self, raw: &str) -> Result<std::path::PathBuf, (String, String)> {
+        let path = self.resolve_exec_dir(Some(raw), None)?;
+        let root = self
+            .workspace()?
+            .ws
+            .root()
+            .canonicalize()
+            .map_err(|e| ("IO".into(), e.to_string()))?;
+        if path.canonicalize().unwrap_or(path.clone()) == root {
+            return Err((
+                "DENIED".into(),
+                "worktree must live under .gade/worktrees".into(),
+            ));
+        }
+        Ok(path)
+    }
+
     fn workspace(&self) -> Result<&OpenedWorkspace, (String, String)> {
         self.workspace
             .as_ref()
@@ -2122,7 +2295,7 @@ mod tests {
         dir
     }
 
-    fn open<'a>(tag: &str, guard: &'a MutexGuard<'_, ()>) -> (State, PathBuf) {
+    fn open(tag: &str, guard: &MutexGuard<'_, ()>) -> (State, PathBuf) {
         let (mut st, _data) = fresh_state(guard);
         let dir = temp_workspace(tag);
         let resp = st.dispatch(req(
@@ -2982,11 +3155,13 @@ mod tests {
         let hunks = st.dispatch(req(4, "proposal.hunks", json!({ "id": pid })));
         assert!(hunks.ok, "{:?}", hunks.error);
         assert!(
-            hunks.result.as_ref().unwrap()["hunks"]
+            !hunks
+                .result
+                .as_ref()
+                .unwrap()["hunks"]
                 .as_array()
                 .unwrap()
-                .len()
-                >= 1
+                .is_empty()
         );
         let before = std::fs::read_to_string(dir.join("src/main.rs")).unwrap();
         let reject = st.dispatch(req(
@@ -3183,5 +3358,129 @@ mod tests {
             ok_write.get("diagnostics").is_none()
                 || ok_write["diagnostics"].as_array().unwrap().is_empty()
         );
+    }
+
+    #[test]
+    fn acp_hello_does_not_require_a_workspace() {
+        let g = lock_env();
+        let (mut st, _) = fresh_state(&g);
+        let hello = st.dispatch(req(1, "acp.hello", json!({ "client": "future", "protocol": 1 })));
+        assert!(hello.ok, "{:?}", hello.error);
+        let body = hello.result.unwrap();
+        assert_eq!(body["protocol"], "gade-acp");
+        assert_eq!(body["engines"][1]["id"], "qwencloud");
+    }
+
+    #[test]
+    fn sandboxed_exec_runs_and_deny_still_wins() {
+        let g = lock_env();
+        let (mut st, _dir) = open("sbx", &g);
+        assert!(st
+            .dispatch(req(
+                2,
+                "mode.set",
+                json!({
+                    "mode": "full",
+                    "confirm": true,
+                    "direct_ack": DIRECT_ACK,
+                }),
+            ))
+            .ok);
+        let denied = st.dispatch(req(
+            3,
+            "tool.call",
+            json!({
+                "name": "exec",
+                "args": { "command": "git reset --hard", "tier": "sandboxed" }
+            }),
+        ));
+        assert!(!denied.ok);
+        assert_eq!(denied.error.unwrap().code, "DENIED");
+        let ran = st.dispatch(req(
+            4,
+            "tool.call",
+            json!({
+                "name": "exec",
+                "args": { "command": "echo sandbox-ok", "tier": "sandboxed" }
+            }),
+        ));
+        assert!(ran.ok, "{:?}", ran.error);
+        let body = ran.result.unwrap();
+        assert_eq!(body["tier"], "sandboxed");
+        assert_eq!(body["constraints"]["appcontainer"], false);
+        assert!(body["stdout"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("sandbox-ok"));
+        let tier = st.dispatch(req(5, "exec.tier", json!({})));
+        let tier = tier.result.unwrap();
+        assert_eq!(tier["sandboxed_status"], "partial");
+        assert_eq!(tier["enforced"]["appcontainer"], false);
+        assert_eq!(tier["default_tier"], "direct");
+    }
+
+    #[test]
+    fn second_session_can_bind_a_worktree() {
+        let g = lock_env();
+        let (mut st, dir) = open("wt", &g);
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?} {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        git(&["add", "src/main.rs"]);
+        git(&["commit", "-m", "init"]);
+        let added = st.dispatch(req(2, "git.worktree.add", json!({ "name": "agent_b" })));
+        assert!(added.ok, "{:?}", added.error);
+        let path = added.result.unwrap()["path"].as_str().unwrap().to_string();
+        let created = st.dispatch(req(
+            3,
+            "session.create",
+            json!({ "kind": "agent", "worktree": path }),
+        ));
+        assert!(created.ok, "{:?}", created.error);
+        let session = created.result.unwrap()["session"].as_str().unwrap().to_string();
+        assert!(st
+            .dispatch(req(
+                4,
+                "mode.set",
+                json!({
+                    "mode": "full",
+                    "confirm": true,
+                    "direct_ack": DIRECT_ACK,
+                }),
+            ))
+            .ok);
+        let ran = st.dispatch(req(
+            5,
+            "agent.send",
+            json!({
+                "text": "{\"tool\":\"exec\",\"command\":\"echo wt-ok > marker.txt\"}",
+                "worktree": path,
+                "session": session,
+            }),
+        ));
+        assert!(ran.ok, "{:?}", ran.error);
+        let marker = std::path::PathBuf::from(&path).join("marker.txt");
+        let body = std::fs::read_to_string(&marker).unwrap_or_default();
+        assert!(body.to_lowercase().contains("wt-ok"), "{body} at {marker:?}");
+        assert!(!dir.join("marker.txt").exists());
+        let removed = st.dispatch(req(
+            6,
+            "git.worktree.remove",
+            json!({ "path": path, "force": true }),
+        ));
+        assert!(removed.ok, "{:?}", removed.error);
     }
 }

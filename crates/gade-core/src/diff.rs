@@ -199,7 +199,7 @@ mod tests {
         let before = "a\nb\nc\nd\n";
         let after = "a\nB\nc\nD\n";
         let hs = hunks(before, after);
-        assert!(hs.len() >= 1);
+        assert!(!hs.is_empty());
         // Reject first hunk → should keep b, still have D change if separate
         let after_drop0 = drop_hunk(before, after, 0).unwrap();
         assert!(after_drop0.contains('b') || after_drop0.contains('B'));

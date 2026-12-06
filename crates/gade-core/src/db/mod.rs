@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension};
 use std::path::Path;
 
 pub const SCHEMA_MAJOR: u32 = 1;
-pub const SCHEMA_MINOR: u32 = 6;
+pub const SCHEMA_MINOR: u32 = 7;
 
 pub type Fault = (String, String);
 

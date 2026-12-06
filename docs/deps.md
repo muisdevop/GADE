@@ -32,7 +32,7 @@ protocol (FR-DEP-006); a unit test fails when `protocol.gen.ts` is stale.
 
 ## R0.2 exit (shipped)
 
-Index and hybrid retrieval (`gade-index`, schema minor 6), session snapshot/restore,
+Index and hybrid retrieval (`gade-index`, schema minor 6 at R0.2; minor 7 adds `sessions.worktree`), session snapshot/restore,
 context compaction, diagnostics, five provider presets, git fetch/pull/push/blame,
 and the eval harness (`gade-eval` + `corpus/`). The stub gate of ≥ 0.50 checks the
 gold-patch grader only (`harness_oracle` in the results JSON). It is not an agent
@@ -51,25 +51,34 @@ competence score. Live runs record `agent` separately. Acceptance:
 | `@tauri-apps/api`, `@tauri-apps/plugin-dialog` | Typed bridge to the commands above. |
 | `vite`, `@vitejs/plugin-react`, `typescript` | Build only. Nothing here reaches the release artifact. |
 
-## R0.3 foundations (not the full release)
+## R0.3 foundations (partial)
 
-Direct remains the only execution tier that runs a command. `exec.tier` reports
-`sandboxed_available: false` and `sandboxed_status: "upcoming"`. The hook is
-`gade_platform::sandbox::launch_sandboxed`, which returns an error and does not
-start a process. Windows AppContainer is documented in `docs/r03-sandbox.md`.
-A Job Object is process-tree kill, not a filesystem or network sandbox.
+Direct is still the default execution tier. Sandboxed runs, and `exec.tier`
+reports `sandboxed_available: true` and `sandboxed_status: "partial"`. The
+launcher is `gade_platform::sandbox::run`. It is a best-effort Windows
+constraint (job kill, UI limits, bandwidth cap, restricted token when the
+process token allows it, profile env redirected into `.gade/sandbox`). It is
+not AppContainer. Writes outside the workspace are not OS-enforced. Details
+are in `docs/r03-sandbox.md`.
 
 Deny rules for secret paths (`.env`, `*.pem`, `.ssh/`, `.aws/`, private key
 names) and destructive git (`reset --hard`, `clean`, force-push) are checked
 before the mode allow/ask table, including Full access. A multi-file proposal
-that includes one denied path writes nothing.
+that includes one denied path writes nothing. Deny wins over the sandboxed tier.
 
 One checkout has one write lease. `session.create` opens a second session that
 does not receive it; `file.write` with that session id returns `NO_LEASE`.
+That second session can bind a git worktree under `.gade/worktrees`
+(`git.worktree.add`, `session.bind`). Agent exec for that binding uses the
+worktree as its cwd. See `docs/acp.md` for the attach handshake.
 
-An ACP / engine trait is not in this pass. The eval binary already splits
-`harness_oracle` (stub) from `agent` (live Qwen). A shared engine trait can
-wait until a second live engine needs it.
+`index.retrieve` can fuse a character n-gram scorer (`semantic: true` or
+`GADE_EMBEDDINGS=1`). That is not a neural embedding. See `docs/embeddings.md`.
+Workspace schema minor is 7 (sessions.worktree).
+
+The eval binary still splits `harness_oracle` (stub) from `agent` (live Qwen).
+The engine trait in `gade_core::acp` lists stub and qwencloud. It does not
+launch an external agent.
 
 ## Not used, and why
 
