@@ -1,0 +1,32 @@
+{
+  "id": "database-04",
+  "category": "database",
+  "title": "Add sessions",
+  "prompt": "Add a sessions table and a matching API function.",
+  "fixture": "database",
+  "oracle": {
+    "answer": "migration and API for sessions",
+    "writes": [
+      {
+        "path": "migrations/001.sql",
+        "content": "CREATE TABLE sessions (id INTEGER PRIMARY KEY);\n"
+      },
+      {
+        "path": "src/api.py",
+        "content": "def sessions():\n    return db.query(\"sessions\")\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "migrations/001.sql",
+      "text": "CREATE TABLE sessions"
+    },
+    {
+      "kind": "file_contains",
+      "path": "src/api.py",
+      "text": "def sessions()"
+    }
+  ]
+}

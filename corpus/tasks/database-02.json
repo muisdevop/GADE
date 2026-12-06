@@ -1,0 +1,32 @@
+{
+  "id": "database-02",
+  "category": "database",
+  "title": "Add users",
+  "prompt": "Add a users table and a matching API function.",
+  "fixture": "database",
+  "oracle": {
+    "answer": "migration and API for users",
+    "writes": [
+      {
+        "path": "migrations/001.sql",
+        "content": "CREATE TABLE users (id INTEGER PRIMARY KEY);\n"
+      },
+      {
+        "path": "src/api.py",
+        "content": "def users():\n    return db.query(\"users\")\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "migrations/001.sql",
+      "text": "CREATE TABLE users"
+    },
+    {
+      "kind": "file_contains",
+      "path": "src/api.py",
+      "text": "def users()"
+    }
+  ]
+}

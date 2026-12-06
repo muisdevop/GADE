@@ -1,0 +1,23 @@
+{
+  "id": "git-04",
+  "category": "git",
+  "title": "fetch before rebase",
+  "prompt": "Record the git plan: fetch before rebase.",
+  "fixture": "git",
+  "oracle": {
+    "answer": "fetch before rebase",
+    "writes": [
+      {
+        "path": "GIT_PLAN.md",
+        "content": "fetch before rebase\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "GIT_PLAN.md",
+      "text": "fetch before rebase"
+    }
+  ]
+}

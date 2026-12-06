@@ -1,0 +1,16 @@
+[package]
+name = "gade-eval"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Headless evaluation harness for the R0.2 corpus."
+
+[[bin]]
+name = "gade-eval"
+path = "src/main.rs"
+
+[dependencies]
+gade-platform = { path = "../gade-platform" }
+serde.workspace = true
+serde_json.workspace = true

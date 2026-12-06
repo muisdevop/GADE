@@ -1,0 +1,27 @@
+{
+  "id": "diagnosis-01",
+  "category": "diagnosis",
+  "title": "Diagnose ZeroDivisionError",
+  "prompt": "The log reports ZeroDivisionError from work(). Fix src/worker.py.",
+  "fixture": "diagnosis",
+  "oracle": {
+    "answer": "cause is ZeroDivisionError",
+    "writes": [
+      {
+        "path": "src/worker.py",
+        "content": "def work(box=None, items=None):\n    box = box or {}\n    items = items or [1]\n    return 1\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "text": "ZeroDivisionError"
+    },
+    {
+      "kind": "file_contains",
+      "path": "src/worker.py",
+      "text": "return 1"
+    }
+  ]
+}

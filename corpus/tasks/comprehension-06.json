@@ -1,0 +1,17 @@
+{
+  "id": "comprehension-06",
+  "category": "comprehension",
+  "title": "Summarize the architecture",
+  "prompt": "Summarize the architecture",
+  "fixture": "comprehension",
+  "oracle": {
+    "answer": "settings, listener, and route_request",
+    "writes": []
+  },
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "text": "listener"
+    }
+  ]
+}

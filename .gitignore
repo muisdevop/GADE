@@ -4,6 +4,7 @@ node_modules
 dist
 .vite
 apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/binaries/gade-core-*
 *.tmp-*
 .DS_Store
 Thumbs.db

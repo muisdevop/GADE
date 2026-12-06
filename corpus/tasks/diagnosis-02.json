@@ -1,0 +1,27 @@
+{
+  "id": "diagnosis-02",
+  "category": "diagnosis",
+  "title": "Diagnose KeyError",
+  "prompt": "The log reports KeyError from work(). Fix src/worker.py.",
+  "fixture": "diagnosis",
+  "oracle": {
+    "answer": "cause is KeyError",
+    "writes": [
+      {
+        "path": "src/worker.py",
+        "content": "def work(box=None, items=None):\n    box = box or {}\n    items = items or [1]\n    return box.get('missing')\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "text": "KeyError"
+    },
+    {
+      "kind": "file_contains",
+      "path": "src/worker.py",
+      "text": "return box.get('missing')"
+    }
+  ]
+}

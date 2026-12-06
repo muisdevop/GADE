@@ -1,0 +1,23 @@
+{
+  "id": "deps-01",
+  "category": "deps",
+  "title": "Bump requests",
+  "prompt": "Upgrade requests to 2.32.3 in requirements.txt.",
+  "fixture": "deps",
+  "oracle": {
+    "answer": "requests==2.32.3",
+    "writes": [
+      {
+        "path": "requirements.txt",
+        "content": "requests==2.32.3\nflask==3.0.0\npytest==8.1.1\nsqlalchemy==2.0.29\npydantic==2.6.0\nhttpx==0.27.0\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "requirements.txt",
+      "text": "requests==2.32.3"
+    }
+  ]
+}

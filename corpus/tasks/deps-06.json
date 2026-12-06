@@ -1,0 +1,23 @@
+{
+  "id": "deps-06",
+  "category": "deps",
+  "title": "Bump httpx",
+  "prompt": "Upgrade httpx to 0.27.2 in requirements.txt.",
+  "fixture": "deps",
+  "oracle": {
+    "answer": "httpx==0.27.2",
+    "writes": [
+      {
+        "path": "requirements.txt",
+        "content": "requests==2.31.0\nflask==3.0.0\npytest==8.1.1\nsqlalchemy==2.0.29\npydantic==2.6.0\nhttpx==0.27.2\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "requirements.txt",
+      "text": "httpx==0.27.2"
+    }
+  ]
+}

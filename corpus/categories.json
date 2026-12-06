@@ -1,0 +1,12 @@
+{
+  "comprehension": 0.1,
+  "bugfix": 0.15,
+  "feature": 0.2,
+  "refactor": 0.15,
+  "test_authoring": 0.1,
+  "diagnosis": 0.1,
+  "deps": 0.05,
+  "git": 0.05,
+  "database": 0.05,
+  "autonomy": 0.05
+}

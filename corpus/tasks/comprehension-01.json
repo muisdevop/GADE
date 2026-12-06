@@ -1,0 +1,17 @@
+{
+  "id": "comprehension-01",
+  "category": "comprehension",
+  "title": "Where is configuration loaded?",
+  "prompt": "Where is configuration loaded?",
+  "fixture": "comprehension",
+  "oracle": {
+    "answer": "load_config reads settings",
+    "writes": []
+  },
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "text": "load_config"
+    }
+  ]
+}

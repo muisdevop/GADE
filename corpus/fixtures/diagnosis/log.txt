@@ -1,0 +1,6 @@
+ZeroDivisionError in work
+KeyError in work
+TypeError in work
+IndexError in work
+ValueError in work
+NameError in work

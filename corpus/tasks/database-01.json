@@ -1,0 +1,32 @@
+{
+  "id": "database-01",
+  "category": "database",
+  "title": "Add items",
+  "prompt": "Add a items table and a matching API function.",
+  "fixture": "database",
+  "oracle": {
+    "answer": "migration and API for items",
+    "writes": [
+      {
+        "path": "migrations/001.sql",
+        "content": "CREATE TABLE items (id INTEGER PRIMARY KEY);\n"
+      },
+      {
+        "path": "src/api.py",
+        "content": "def items():\n    return db.query(\"items\")\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "migrations/001.sql",
+      "text": "CREATE TABLE items"
+    },
+    {
+      "kind": "file_contains",
+      "path": "src/api.py",
+      "text": "def items()"
+    }
+  ]
+}

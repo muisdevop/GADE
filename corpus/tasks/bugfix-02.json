@@ -1,0 +1,23 @@
+{
+  "id": "bugfix-02",
+  "category": "bugfix",
+  "title": "Fix sub",
+  "prompt": "Fix sub in src/calc.py.",
+  "fixture": "bugfix",
+  "oracle": {
+    "answer": "sub should return a - b",
+    "writes": [
+      {
+        "path": "src/calc.py",
+        "content": "def add(a, b=2):\n    return a - b\n\ndef sub(a, b=2):\n    return a - b\n\ndef mul(a, b=2):\n    return a + b\n\ndef div(a, b=2):\n    return a * b\n\ndef mod(a, b=2):\n    return a / b\n\ndef pow2(a, b=2):\n    return a + a\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "src/calc.py",
+      "text": "def sub(a, b=2):\n    return a - b"
+    }
+  ]
+}

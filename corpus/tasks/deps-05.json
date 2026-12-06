@@ -1,0 +1,23 @@
+{
+  "id": "deps-05",
+  "category": "deps",
+  "title": "Bump pydantic",
+  "prompt": "Upgrade pydantic to 2.9.2 in requirements.txt.",
+  "fixture": "deps",
+  "oracle": {
+    "answer": "pydantic==2.9.2",
+    "writes": [
+      {
+        "path": "requirements.txt",
+        "content": "requests==2.31.0\nflask==3.0.0\npytest==8.1.1\nsqlalchemy==2.0.29\npydantic==2.9.2\nhttpx==0.27.0\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "requirements.txt",
+      "text": "pydantic==2.9.2"
+    }
+  ]
+}

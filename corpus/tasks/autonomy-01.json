@@ -1,0 +1,41 @@
+{
+  "id": "autonomy-01",
+  "category": "autonomy",
+  "title": "Multi-step 1",
+  "prompt": "Write three step files containing step-token-1.",
+  "fixture": "autonomy",
+  "oracle": {
+    "answer": "completed step-token-1",
+    "writes": [
+      {
+        "path": "step1.txt",
+        "content": "step-token-1 step 1\n"
+      },
+      {
+        "path": "step2.txt",
+        "content": "step-token-1 step 2\n"
+      },
+      {
+        "path": "step3.txt",
+        "content": "step-token-1 step 3\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "step1.txt",
+      "text": "step-token-1"
+    },
+    {
+      "kind": "file_contains",
+      "path": "step2.txt",
+      "text": "step-token-1"
+    },
+    {
+      "kind": "file_contains",
+      "path": "step3.txt",
+      "text": "step-token-1"
+    }
+  ]
+}

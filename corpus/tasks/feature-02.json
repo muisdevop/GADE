@@ -1,0 +1,23 @@
+{
+  "id": "feature-02",
+  "category": "feature",
+  "title": "Add feature_02",
+  "prompt": "Add feature_02 to src/features.py.",
+  "fixture": "feature",
+  "oracle": {
+    "answer": "added feature_02",
+    "writes": [
+      {
+        "path": "src/features.py",
+        "content": "def existing():\n    return 1\n\ndef feature_02():\n    return 2\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "src/features.py",
+      "text": "def feature_02()"
+    }
+  ]
+}

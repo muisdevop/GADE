@@ -1,0 +1,23 @@
+{
+  "id": "git-03",
+  "category": "git",
+  "title": "produce a clean commit series",
+  "prompt": "Record the git plan: produce a clean commit series.",
+  "fixture": "git",
+  "oracle": {
+    "answer": "produce a clean commit series",
+    "writes": [
+      {
+        "path": "GIT_PLAN.md",
+        "content": "produce a clean commit series\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "GIT_PLAN.md",
+      "text": "produce a clean commit series"
+    }
+  ]
+}

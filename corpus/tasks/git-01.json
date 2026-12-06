@@ -1,0 +1,23 @@
+{
+  "id": "git-01",
+  "category": "git",
+  "title": "create branch topic",
+  "prompt": "Record the git plan: create branch topic.",
+  "fixture": "git",
+  "oracle": {
+    "answer": "create branch topic",
+    "writes": [
+      {
+        "path": "GIT_PLAN.md",
+        "content": "create branch topic\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "GIT_PLAN.md",
+      "text": "create branch topic"
+    }
+  ]
+}

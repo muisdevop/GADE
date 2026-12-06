@@ -1,8 +1,6 @@
 //! `gade-core` — one process per open workspace (D-13).
 //!
-//! M0 speaks newline-delimited JSON on stdin/stdout. The transport moves to a named
-//! pipe in M1 without changing the protocol, because the protocol is defined by
-//! `protocol.rs` and not by the pipe.
+//! Stdio is the headless transport. Pass `--pipe <name>` for the window.
 
 fn main() {
     eprintln!(
@@ -10,7 +8,24 @@ fn main() {
         env!("CARGO_PKG_VERSION"),
         gade_core::protocol::PROTOCOL
     );
-    if let Err(e) = gade_core::server::run() {
+
+    let mut args = std::env::args().skip(1);
+    let result = match args.next().as_deref() {
+        Some("--pipe") => {
+            let name = args.next().unwrap_or_else(|| {
+                eprintln!("gade-core: --pipe requires a pipe name");
+                std::process::exit(2);
+            });
+            gade_core::server::run_pipe_session(&name)
+        }
+        Some(other) => {
+            eprintln!("gade-core: unknown argument {other}");
+            std::process::exit(2);
+        }
+        None => gade_core::server::run_stdio(),
+    };
+
+    if let Err(e) = result {
         eprintln!("gade-core: fatal: {e}");
         std::process::exit(1);
     }

@@ -1,0 +1,23 @@
+{
+  "id": "deps-04",
+  "category": "deps",
+  "title": "Bump sqlalchemy",
+  "prompt": "Upgrade sqlalchemy to 2.0.36 in requirements.txt.",
+  "fixture": "deps",
+  "oracle": {
+    "answer": "sqlalchemy==2.0.36",
+    "writes": [
+      {
+        "path": "requirements.txt",
+        "content": "requests==2.31.0\nflask==3.0.0\npytest==8.1.1\nsqlalchemy==2.0.36\npydantic==2.6.0\nhttpx==0.27.0\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "requirements.txt",
+      "text": "sqlalchemy==2.0.36"
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "id": "database-05",
+  "category": "database",
+  "title": "Add invoices",
+  "prompt": "Add a invoices table and a matching API function.",
+  "fixture": "database",
+  "oracle": {
+    "answer": "migration and API for invoices",
+    "writes": [
+      {
+        "path": "migrations/001.sql",
+        "content": "CREATE TABLE invoices (id INTEGER PRIMARY KEY);\n"
+      },
+      {
+        "path": "src/api.py",
+        "content": "def invoices():\n    return db.query(\"invoices\")\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "migrations/001.sql",
+      "text": "CREATE TABLE invoices"
+    },
+    {
+      "kind": "file_contains",
+      "path": "src/api.py",
+      "text": "def invoices()"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "id": "deps-03",
+  "category": "deps",
+  "title": "Bump pytest",
+  "prompt": "Upgrade pytest to 8.2.0 in requirements.txt.",
+  "fixture": "deps",
+  "oracle": {
+    "answer": "pytest==8.2.0",
+    "writes": [
+      {
+        "path": "requirements.txt",
+        "content": "requests==2.31.0\nflask==3.0.0\npytest==8.2.0\nsqlalchemy==2.0.29\npydantic==2.6.0\nhttpx==0.27.0\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "requirements.txt",
+      "text": "pytest==8.2.0"
+    }
+  ]
+}

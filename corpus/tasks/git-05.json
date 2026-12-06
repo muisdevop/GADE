@@ -1,0 +1,23 @@
+{
+  "id": "git-05",
+  "category": "git",
+  "title": "push the reviewed branch",
+  "prompt": "Record the git plan: push the reviewed branch.",
+  "fixture": "git",
+  "oracle": {
+    "answer": "push the reviewed branch",
+    "writes": [
+      {
+        "path": "GIT_PLAN.md",
+        "content": "push the reviewed branch\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "GIT_PLAN.md",
+      "text": "push the reviewed branch"
+    }
+  ]
+}

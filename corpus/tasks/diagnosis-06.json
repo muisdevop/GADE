@@ -1,0 +1,27 @@
+{
+  "id": "diagnosis-06",
+  "category": "diagnosis",
+  "title": "Diagnose NameError",
+  "prompt": "The log reports NameError from work(). Fix src/worker.py.",
+  "fixture": "diagnosis",
+  "oracle": {
+    "answer": "cause is NameError",
+    "writes": [
+      {
+        "path": "src/worker.py",
+        "content": "def work(box=None, items=None):\n    box = box or {}\n    items = items or [1]\n    return 0\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "text": "NameError"
+    },
+    {
+      "kind": "file_contains",
+      "path": "src/worker.py",
+      "text": "return 0"
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "id": "diagnosis-05",
+  "category": "diagnosis",
+  "title": "Diagnose ValueError",
+  "prompt": "The log reports ValueError from work(). Fix src/worker.py.",
+  "fixture": "diagnosis",
+  "oracle": {
+    "answer": "cause is ValueError",
+    "writes": [
+      {
+        "path": "src/worker.py",
+        "content": "def work(box=None, items=None):\n    box = box or {}\n    items = items or [1]\n    return 0\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "text": "ValueError"
+    },
+    {
+      "kind": "file_contains",
+      "path": "src/worker.py",
+      "text": "return 0"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "id": "comprehension-04",
+  "category": "comprehension",
+  "title": "Which port does the service use?",
+  "prompt": "Which port does the service use?",
+  "fixture": "comprehension",
+  "oracle": {
+    "answer": "the port is 8080",
+    "writes": []
+  },
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "text": "8080"
+    }
+  ]
+}

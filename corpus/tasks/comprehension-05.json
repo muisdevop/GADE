@@ -1,0 +1,17 @@
+{
+  "id": "comprehension-05",
+  "category": "comprehension",
+  "title": "Which path reports health?",
+  "prompt": "Which path reports health?",
+  "fixture": "comprehension",
+  "oracle": {
+    "answer": "health is /health",
+    "writes": []
+  },
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "text": "/health"
+    }
+  ]
+}

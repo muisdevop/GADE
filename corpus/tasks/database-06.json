@@ -1,0 +1,32 @@
+{
+  "id": "database-06",
+  "category": "database",
+  "title": "Add tokens",
+  "prompt": "Add a tokens table and a matching API function.",
+  "fixture": "database",
+  "oracle": {
+    "answer": "migration and API for tokens",
+    "writes": [
+      {
+        "path": "migrations/001.sql",
+        "content": "CREATE TABLE tokens (id INTEGER PRIMARY KEY);\n"
+      },
+      {
+        "path": "src/api.py",
+        "content": "def tokens():\n    return db.query(\"tokens\")\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "migrations/001.sql",
+      "text": "CREATE TABLE tokens"
+    },
+    {
+      "kind": "file_contains",
+      "path": "src/api.py",
+      "text": "def tokens()"
+    }
+  ]
+}

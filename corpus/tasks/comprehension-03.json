@@ -1,0 +1,17 @@
+{
+  "id": "comprehension-03",
+  "category": "comprehension",
+  "title": "Which function dispatches HTTP paths?",
+  "prompt": "Which function dispatches HTTP paths?",
+  "fixture": "comprehension",
+  "oracle": {
+    "answer": "route_request dispatches paths",
+    "writes": []
+  },
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "text": "route_request"
+    }
+  ]
+}

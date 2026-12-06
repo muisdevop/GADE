@@ -1,0 +1,23 @@
+{
+  "id": "test_authoring-06",
+  "category": "test_authoring",
+  "title": "Author test_case_06",
+  "prompt": "Write test_case_06 for inc().",
+  "fixture": "test_authoring",
+  "oracle": {
+    "answer": "added test_case_06",
+    "writes": [
+      {
+        "path": "tests/test_mathx.py",
+        "content": "from src.mathx import inc\n\ndef test_case_06():\n    assert inc(6) == 7\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "tests/test_mathx.py",
+      "text": "def test_case_06()"
+    }
+  ]
+}

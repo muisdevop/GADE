@@ -1,0 +1,50 @@
+{
+  "id": "refactor-04",
+  "category": "refactor",
+  "title": "Rename across 4 files",
+  "prompt": "Rename old_name to renamed_04 in src/a.py, src/b.py, src/c.py, src/d.py.",
+  "fixture": "refactor",
+  "oracle": {
+    "answer": "renamed to renamed_04",
+    "writes": [
+      {
+        "path": "src/a.py",
+        "content": "def renamed_04():\n    return 1\n"
+      },
+      {
+        "path": "src/b.py",
+        "content": "def renamed_04():\n    return 1\n"
+      },
+      {
+        "path": "src/c.py",
+        "content": "def renamed_04():\n    return 1\n"
+      },
+      {
+        "path": "src/d.py",
+        "content": "def renamed_04():\n    return 1\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "src/a.py",
+      "text": "def renamed_04()"
+    },
+    {
+      "kind": "file_contains",
+      "path": "src/b.py",
+      "text": "def renamed_04()"
+    },
+    {
+      "kind": "file_contains",
+      "path": "src/c.py",
+      "text": "def renamed_04()"
+    },
+    {
+      "kind": "file_contains",
+      "path": "src/d.py",
+      "text": "def renamed_04()"
+    }
+  ]
+}

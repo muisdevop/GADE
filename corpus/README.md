@@ -1,0 +1,23 @@
+# R0.2 evaluation corpus
+
+Miniature stand-ins for the ten §11.2 categories (six tasks each). The fixtures live in
+this repository so CI does not clone upstream projects. Each task maps to the category
+it is named for: repository comprehension, bug fixing, feature implementation, multi-file
+refactoring, test authoring, failure diagnosis, dependency changes, git workflows,
+database and API changes, and long-horizon autonomy.
+
+`categories.json` holds the §11.2 weights (they sum to 1). `gade-eval --engine stub`
+applies each task's gold patch through `gade-core` and scores
+
+`0.7 × tests_passed_ratio + 0.2 × diff_minimality + 0.1 × human_review`.
+
+That number is `harness_oracle` in the results file. A stub score of 1.00 means the
+grader accepted the gold patch. It is not agent competence. The CI gate of ≥ 0.50
+checks the grader only.
+
+In this harness `human_review` is the automated check ratio, so the formula and the
+bootstrap 95% interval still run without a human panel. `--engine qwencloud` sends the
+same prompts to the `provider-qwencloud` secret (or `GADE_QWEN_API_KEY`) and records
+the result as `agent`. The key is not stored in the results file.
+
+Regenerate the task files with `node corpus/generate.mjs`.

@@ -1,0 +1,27 @@
+{
+  "id": "diagnosis-03",
+  "category": "diagnosis",
+  "title": "Diagnose TypeError",
+  "prompt": "The log reports TypeError from work(). Fix src/worker.py.",
+  "fixture": "diagnosis",
+  "oracle": {
+    "answer": "cause is TypeError",
+    "writes": [
+      {
+        "path": "src/worker.py",
+        "content": "def work(box=None, items=None):\n    box = box or {}\n    items = items or [1]\n    return int('1') + 1\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "text": "TypeError"
+    },
+    {
+      "kind": "file_contains",
+      "path": "src/worker.py",
+      "text": "return int('1') + 1"
+    }
+  ]
+}

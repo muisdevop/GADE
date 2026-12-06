@@ -8,5 +8,15 @@ description = "The workspace host: owns files, journals changes, runs the agent.
 
 [dependencies]
 gade-platform = { path = "../gade-platform" }
+gade-index = { path = "../gade-index" }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+rusqlite.workspace = true
+ulid.workspace = true
+tokio.workspace = true
+notify.workspace = true
+ignore.workspace = true
+regex.workspace = true
+ureq.workspace = true
+similar.workspace = true

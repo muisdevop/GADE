@@ -1,0 +1,27 @@
+{
+  "id": "diagnosis-04",
+  "category": "diagnosis",
+  "title": "Diagnose IndexError",
+  "prompt": "The log reports IndexError from work(). Fix src/worker.py.",
+  "fixture": "diagnosis",
+  "oracle": {
+    "answer": "cause is IndexError",
+    "writes": [
+      {
+        "path": "src/worker.py",
+        "content": "def work(box=None, items=None):\n    box = box or {}\n    items = items or [1]\n    return items[-1]\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "text": "IndexError"
+    },
+    {
+      "kind": "file_contains",
+      "path": "src/worker.py",
+      "text": "return items[-1]"
+    }
+  ]
+}

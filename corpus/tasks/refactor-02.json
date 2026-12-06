@@ -1,0 +1,32 @@
+{
+  "id": "refactor-02",
+  "category": "refactor",
+  "title": "Rename across 2 files",
+  "prompt": "Rename old_name to renamed_02 in src/a.py, src/b.py.",
+  "fixture": "refactor",
+  "oracle": {
+    "answer": "renamed to renamed_02",
+    "writes": [
+      {
+        "path": "src/a.py",
+        "content": "def renamed_02():\n    return 1\n"
+      },
+      {
+        "path": "src/b.py",
+        "content": "def renamed_02():\n    return 1\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "src/a.py",
+      "text": "def renamed_02()"
+    },
+    {
+      "kind": "file_contains",
+      "path": "src/b.py",
+      "text": "def renamed_02()"
+    }
+  ]
+}

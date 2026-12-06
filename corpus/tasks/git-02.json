@@ -1,0 +1,23 @@
+{
+  "id": "git-02",
+  "category": "git",
+  "title": "resolve the conflict",
+  "prompt": "Record the git plan: resolve the conflict.",
+  "fixture": "git",
+  "oracle": {
+    "answer": "resolve the conflict",
+    "writes": [
+      {
+        "path": "GIT_PLAN.md",
+        "content": "resolve the conflict\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "GIT_PLAN.md",
+      "text": "resolve the conflict"
+    }
+  ]
+}

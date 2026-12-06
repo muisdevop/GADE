@@ -1,6 +1,7 @@
 //! A workspace is a directory the core owns. Every path that arrives from a client is
 //! relative to it and is validated before it touches the file system.
 
+use gade_platform::dir_is_writable;
 use std::path::{Component, Path, PathBuf};
 
 pub type Fault = (String, String);
@@ -23,7 +24,23 @@ impl Workspace {
                 format!("{path} is not a directory"),
             ));
         }
+        if !dir_is_writable(&root) {
+            return Err((
+                "NOT_WRITABLE".to_string(),
+                format!("{path} is not writable by this process"),
+            ));
+        }
         Ok(Self { root })
+    }
+
+    pub fn create(path: &str) -> Result<Self, Fault> {
+        if path.trim().is_empty() {
+            return Err(("BAD_PATH".into(), "no path given".into()));
+        }
+        let p = PathBuf::from(path);
+        std::fs::create_dir_all(&p)
+            .map_err(|e| ("IO".to_string(), format!("create workspace: {e}")))?;
+        Self::open(path)
     }
 
     pub fn root(&self) -> &Path {
@@ -56,8 +73,6 @@ impl Workspace {
 
         let joined = self.root.join(rel_path);
 
-        // A symlink or junction inside the workspace can still resolve outside it.
-        // If the target exists, canonicalise and check again.
         if let Ok(real) = joined.canonicalize() {
             if !real.starts_with(&self.root) {
                 return Err((

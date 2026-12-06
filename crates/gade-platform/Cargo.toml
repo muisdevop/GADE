@@ -8,6 +8,20 @@ description = "OS abstraction layer. Every platform-specific call in GADE lives 
 
 [dependencies]
 sha2.workspace = true
+portable-pty.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Credentials",
+  "Win32_System_IO",
+  "Win32_System_JobObjects",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }
+
+# DuplicateHandle lives under Win32_Foundation (already enabled).

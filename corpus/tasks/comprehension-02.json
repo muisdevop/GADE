@@ -1,0 +1,17 @@
+{
+  "id": "comprehension-02",
+  "category": "comprehension",
+  "title": "What starts the listener?",
+  "prompt": "What starts the listener?",
+  "fixture": "comprehension",
+  "oracle": {
+    "answer": "serve starts the listener",
+    "writes": []
+  },
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "text": "serve"
+    }
+  ]
+}

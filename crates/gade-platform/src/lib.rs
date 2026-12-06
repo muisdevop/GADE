@@ -5,5 +5,12 @@
 //! are a matter of adding a branch rather than finding one.
 
 pub mod fsx;
+pub mod job;
+pub mod paths;
+pub mod pipe;
+pub mod pty;
+pub mod secrets;
 
 pub use fsx::{atomic_write, content_hash};
+pub use paths::{data_dir, global_db_path, workspace_db_path, workspace_root_hash};
+pub use pipe::{dir_is_writable, PipeListener, PipeStream};

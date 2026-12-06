@@ -15,9 +15,12 @@ lifecycle to manage.
 
 ## Decision
 
-Each open workspace is served by its own `gade-core` process. The window spawns it,
-speaks newline-delimited JSON over its stdin/stdout, and owns its lifetime. M1 replaces
-stdio with a named pipe; the protocol does not change.
+Each workspace path is served by one `gade-core` process. The first window that opens
+a folder spawns it with `--pipe` and speaks newline-delimited JSON over a user-only
+named pipe. A second window that opens the same folder attaches to that process, so
+SQLite and the index have one writer. A different folder still gets its own core.
+The process stays up until the last attached window closes. Stdio remains the
+headless/smoke transport; the protocol does not change.
 
 ## Consequences
 
@@ -28,5 +31,5 @@ stdio with a named pipe; the protocol does not change.
 - The same binary runs headless on a server later. No server code enters the window.
 - Cost: every UI action crosses a pipe. Measured budget is 5 ms p99 of dispatch overhead
   (SRS §10.2), which JSON lines meet comfortably at this size.
-- Cost: one more process to supervise. The bridge kills it on drop so no orphan survives
-  the window.
+- Cost: one more process to supervise. The bridge kills a core when its last window
+  closes, so no orphan survives the app. Two windows on one folder do not get two cores.

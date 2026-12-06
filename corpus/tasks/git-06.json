@@ -1,0 +1,23 @@
+{
+  "id": "git-06",
+  "category": "git",
+  "title": "blame the regression",
+  "prompt": "Record the git plan: blame the regression.",
+  "fixture": "git",
+  "oracle": {
+    "answer": "blame the regression",
+    "writes": [
+      {
+        "path": "GIT_PLAN.md",
+        "content": "blame the regression\n"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "kind": "file_contains",
+      "path": "GIT_PLAN.md",
+      "text": "blame the regression"
+    }
+  ]
+}
