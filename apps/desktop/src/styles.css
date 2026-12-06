@@ -1,3 +1,4 @@
+/* Tokens: docs/design-system.md — blue on graphite, editor first. */
 :root {
   color-scheme: dark;
   --bg: #1b1d23;
@@ -8,8 +9,27 @@
   --accent: #4c8dff;
   --ok: #4caf7d;
   --err: #e05c5c;
-  font-family: "Segoe UI", system-ui, sans-serif;
-  font-size: 13px;
+  --warning: #e6c07b;
+  --line-add: #8fdbb0;
+  --line-del: #e07a7a;
+  --focus-ring: #4c8dff;
+  --control: #2d313a;
+  --hover: #2a2e37;
+  --active: #2f3646;
+  --input: #0c0f14;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --radius: 4px;
+  --font-ui: "Segoe UI", system-ui, sans-serif;
+  --font-mono: Consolas, "Cascadia Mono", monospace;
+  --type-ui: 13px;
+  --type-ui-sm: 12px;
+  --type-meta: 11px;
+  --motion: 140ms;
+  font-family: var(--font-ui);
+  font-size: var(--type-ui);
 }
 
 * {
@@ -60,7 +80,7 @@ body,
 }
 
 button {
-  background: #2d313a;
+  background: var(--control);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -114,11 +134,11 @@ button.linkish {
 }
 
 .row:hover {
-  background: #2a2e37;
+  background: var(--hover);
 }
 
 .row.active {
-  background: #2f3646;
+  background: var(--active);
 }
 
 .tw {
@@ -185,7 +205,7 @@ button.linkish {
 
 .tab-btn.active {
   border-color: var(--accent);
-  background: #2f3646;
+  background: var(--active);
 }
 
 .tab-close {
@@ -249,7 +269,7 @@ button.linkish {
 
 .search-bar input {
   flex: 1;
-  background: #1b1d23;
+  background: var(--bg);
   border: 1px solid var(--border);
   color: var(--text);
   padding: 4px 6px;
@@ -263,7 +283,7 @@ button.linkish {
 }
 
 .search-hit:hover {
-  background: #2a2e37;
+  background: var(--hover);
 }
 
 .hit-path {
@@ -282,7 +302,7 @@ button.linkish {
 
 .conflict {
   border-top: 1px solid var(--err);
-  background: #2a2222;
+  background: color-mix(in srgb, var(--err) 14%, var(--bg));
   max-height: 40%;
   display: flex;
   flex-direction: column;
@@ -316,7 +336,7 @@ button.linkish {
 
 .event-log {
   border-top: 1px solid var(--border);
-  background: #1a1c21;
+  background: var(--bg);
   font-size: 11px;
   color: var(--muted);
 }
@@ -370,7 +390,7 @@ button.linkish {
 }
 
 .status-meta select {
-  background: #2d313a;
+  background: var(--control);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 3px;
@@ -434,7 +454,7 @@ button.linkish {
 }
 
 .agent-input textarea {
-  background: #1b1d23;
+  background: var(--bg);
   border: 1px solid var(--border);
   color: var(--text);
   border-radius: 4px;
@@ -444,12 +464,12 @@ button.linkish {
 }
 
 .approval-panel {
-  border-top-color: #b45309;
+  border-top-color: var(--warning);
 }
 
 .problems-panel {
-  border-top: 1px solid #8f3d3d;
-  background: #1a1416;
+  border-top: 1px solid var(--err);
+  background: color-mix(in srgb, var(--err) 10%, var(--bg));
   max-height: 22%;
   overflow: auto;
 }
@@ -465,26 +485,26 @@ button.linkish {
 }
 
 .problem-row:hover {
-  background: #2a1c1c;
+  background: color-mix(in srgb, var(--err) 16%, var(--bg));
 }
 
 .problem-row.error code {
-  color: #f0a0a0;
+  color: var(--line-del);
 }
 
 .problem-row.warning code {
-  color: #e6c07b;
+  color: var(--warning);
 }
 
 .resume-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 8px 12px;
-  background: #3a2818;
-  border-bottom: 1px solid #a67c52;
-  color: #f0d9b5;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background: color-mix(in srgb, var(--warning) 16%, var(--bg));
+  border-bottom: 1px solid var(--warning);
+  color: var(--text);
   font-size: 12px;
 }
 
@@ -498,7 +518,7 @@ button.linkish {
 
 .diff-panel {
   border-top: 1px solid var(--accent);
-  background: #1e2430;
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg));
   max-height: 35%;
   overflow: auto;
 }
@@ -524,7 +544,7 @@ button.linkish {
 
 .git-panel {
   border-top: 1px solid var(--border);
-  background: #161b24;
+  background: var(--bg);
   max-height: 22%;
   overflow: auto;
 }
@@ -635,9 +655,9 @@ button.linkish {
 }
 
 .provider-box input {
-  background: #0c0f14;
+  background: var(--input);
   border: 1px solid var(--border);
-  color: var(--fg);
+  color: var(--text);
   border-radius: 4px;
   padding: 4px 8px;
   font-size: 12px;
@@ -645,7 +665,7 @@ button.linkish {
 
 .term-panel {
   border-top: 1px solid var(--border);
-  background: #12161e;
+  background: var(--input);
   max-height: 28%;
   display: flex;
   flex-direction: column;
@@ -680,9 +700,9 @@ button.linkish {
 
 .term-input input {
   flex: 1;
-  background: #0c0f14;
+  background: var(--input);
   border: 1px solid var(--border);
-  color: var(--fg);
+  color: var(--text);
   border-radius: 4px;
   padding: 4px 8px;
   font-family: Consolas, monospace;
@@ -690,10 +710,56 @@ button.linkish {
 
 .diff-body {
   margin: 0;
-  padding: 8px;
-  font-size: 11px;
+  padding: var(--space-2);
+  font-size: var(--type-meta);
   white-space: pre-wrap;
   max-height: 160px;
   overflow: auto;
   background: var(--bg);
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #f4f7ff;
+}
+
+button.primary:hover:not(:disabled) {
+  border-color: var(--accent);
+  filter: brightness(1.08);
+}
+
+.line-add,
+.line-del {
+  font-family: var(--font-mono);
+  font-size: var(--type-ui-sm);
+  line-height: 1.45;
+  padding: 0 var(--space-2);
+  white-space: pre;
+}
+
+.line-add {
+  background: color-mix(in srgb, var(--line-add) 18%, transparent);
+  color: var(--line-add);
+}
+
+.line-del {
+  background: color-mix(in srgb, var(--line-del) 18%, transparent);
+  color: var(--line-del);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dock-body {
+    animation: none;
+  }
 }
