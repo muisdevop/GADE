@@ -52,19 +52,15 @@ pub fn run_stub(
                             tool: None,
                         });
                     }
-                    let path = v
-                        .get("path")
-                        .and_then(|p| p.as_str())
-                        .ok_or("propose needs path")?
-                        .to_string();
-                    let content = v
-                        .get("content")
-                        .and_then(|p| p.as_str())
-                        .ok_or("propose needs content")?
-                        .to_string();
+                    let proposals = parse_propose_json(&v)?;
+                    let listed = proposals
+                        .iter()
+                        .map(|p| p.path.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     return Ok(AgentTurn {
-                        reply: format!("Proposed edit to {path}."),
-                        proposals: vec![ProposalDraft { path, content }],
+                        reply: format!("Proposed edit to {listed}."),
+                        proposals,
                         tool: None,
                     });
                 }
@@ -107,11 +103,14 @@ pub fn run_stub(
             exclude: None,
         };
         let mut lines = Vec::new();
-        let hits = run_search(root, excludes, &sp, |hit| {
+        let _hits = run_search(root, excludes, &sp, |hit| {
+            if crate::policy::denied_secret_path(&hit.path).is_some() {
+                return;
+            }
             lines.push(format!("{}:{}: {}", hit.path, hit.line, hit.preview));
         })?;
         return Ok(AgentTurn {
-            reply: format!("Found {hits} hit(s):\n{}", lines.join("\n")),
+            reply: format!("Found {} hit(s):\n{}", lines.len(), lines.join("\n")),
             proposals: vec![],
             tool: None,
         });
@@ -119,6 +118,13 @@ pub fn run_stub(
 
     if let Some(path) = trimmed.strip_prefix("read ") {
         let path = path.trim();
+        if let Some(reason) = crate::policy::denied_secret_path(path) {
+            return Ok(AgentTurn {
+                reply: reason,
+                proposals: vec![],
+                tool: None,
+            });
+        }
         let full = root.join(path);
         let body = std::fs::read_to_string(&full).map_err(|e| e.to_string())?;
         let preview: String = body.chars().take(2000).collect();
@@ -209,8 +215,44 @@ pub fn mode_capabilities(mode: &str) -> Value {
         "can_search": true,
         "can_propose": mode != "chat",
         "writes_to_disk": matches!(mode, "semi" | "full"),
+        "plan_writes": false,
         "commands_ask": matches!(mode, "review" | "semi"),
         "commands_allow": mode == "full",
         "exec_tier": "direct",
+        "sandboxed_available": false,
     })
+}
+
+fn parse_propose_json(v: &Value) -> Result<Vec<ProposalDraft>, String> {
+    if let Some(edits) = v.get("edits").and_then(|e| e.as_array()) {
+        if edits.is_empty() {
+            return Err("propose edits is empty".into());
+        }
+        let mut out = Vec::new();
+        for edit in edits {
+            let path = edit
+                .get("path")
+                .and_then(|p| p.as_str())
+                .ok_or("propose edit needs path")?
+                .to_string();
+            let content = edit
+                .get("content")
+                .and_then(|p| p.as_str())
+                .ok_or("propose edit needs content")?
+                .to_string();
+            out.push(ProposalDraft { path, content });
+        }
+        return Ok(out);
+    }
+    let path = v
+        .get("path")
+        .and_then(|p| p.as_str())
+        .ok_or("propose needs path")?
+        .to_string();
+    let content = v
+        .get("content")
+        .and_then(|p| p.as_str())
+        .ok_or("propose needs content")?
+        .to_string();
+    Ok(vec![ProposalDraft { path, content }])
 }

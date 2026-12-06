@@ -100,19 +100,23 @@ impl State {
         }
     }
 
-    pub(crate) fn retrieval_appendix(&self, query: &str) -> String {
+    pub(crate) fn retrieval_context(&self, query: &str) -> (String, Vec<Value>) {
+        const BUDGET: usize = 1_600;
+        const HITS: usize = 4;
+        const SNIPPET: usize = 160;
         let Some(opened) = self.workspace.as_ref() else {
-            return String::new();
+            return (String::new(), Vec::new());
         };
-        let Ok(hits) = gade_index::retrieve(opened.db.conn(), query, 5) else {
-            return String::new();
+        let Ok(hits) = gade_index::retrieve(opened.db.conn(), query, HITS) else {
+            return (String::new(), Vec::new());
         };
-        if hits.is_empty() {
-            return String::new();
-        }
         let mut out = String::from("\n\nRetrieved:\n");
+        let mut cites = Vec::new();
         for hit in hits {
             let path = hit.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            if path.is_empty() || crate::policy::denied_secret_path(path).is_some() {
+                continue;
+            }
             let line = hit.get("line").and_then(|v| v.as_i64()).unwrap_or(0);
             let signature = hit.get("signature").and_then(|v| v.as_str()).unwrap_or("");
             let snippet = hit.get("snippet").and_then(|v| v.as_str()).unwrap_or("");
@@ -121,19 +125,20 @@ impl State {
             } else {
                 signature
             };
-            out.push_str(&format!("- {path}:{line} {shown}\n"));
-            if let Some(related) = hit.get("related").and_then(|v| v.as_array()) {
-                for rel in related.iter().take(4) {
-                    let name = rel.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                    let rel_path = rel.get("path").and_then(|v| v.as_str()).unwrap_or("");
-                    let sig = rel.get("signature").and_then(|v| v.as_str()).unwrap_or("");
-                    if !name.is_empty() {
-                        out.push_str(&format!("  related {name} ({rel_path}) {sig}\n"));
-                    }
-                }
+            let shown: String = shown.chars().take(SNIPPET).collect();
+            let shown = shown.replace('\n', " ");
+            let row = format!("- {path}:{line} {shown}\n");
+            if out.len() + row.len() > BUDGET {
+                break;
             }
+            out.push_str(&row);
+            cites.push(json!({ "kind": "cite", "path": path, "line": line }));
         }
-        out
+        if cites.is_empty() {
+            (String::new(), Vec::new())
+        } else {
+            (out, cites)
+        }
     }
 }
 

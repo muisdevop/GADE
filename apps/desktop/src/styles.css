@@ -609,6 +609,7 @@ button.linkish {
 
 .provider-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -927,6 +928,18 @@ button.git-row {
 
 .review-file .spacer {
   flex: 1;
+}
+
+.hunk-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+}
+
+button.secondary {
+  background: var(--control);
+  color: var(--text);
 }
 
 .hunk-lines {

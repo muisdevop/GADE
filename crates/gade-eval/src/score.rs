@@ -49,7 +49,11 @@ pub fn unattended_rate(tasks: &[TaskScore]) -> f64 {
 }
 
 /// Bootstrap 95% interval. Resamples inside each category so every weight stays defined.
-pub fn bootstrap_ci95(tasks: &[TaskScore], weights: &[(String, f64)], samples: usize) -> (f64, f64) {
+pub fn bootstrap_ci95(
+    tasks: &[TaskScore],
+    weights: &[(String, f64)],
+    samples: usize,
+) -> (f64, f64) {
     let mut rng = Lcg(0x5A17_u64);
     let mut draws = Vec::with_capacity(samples);
     for _ in 0..samples {
@@ -161,7 +165,10 @@ mod tests {
         let means = category_means(&tasks, &weights);
         let point = weighted_score(&means);
         let (lo, hi) = bootstrap_ci95(&tasks, &weights, 200);
-        assert!(lo <= point + 1e-9 && point <= hi + 1e-9, "{lo} {point} {hi}");
+        assert!(
+            lo <= point + 1e-9 && point <= hi + 1e-9,
+            "{lo} {point} {hi}"
+        );
     }
 
     #[test]

@@ -7,7 +7,9 @@
 
 mod score;
 
-use score::{bootstrap_ci95, category_means, diff_minimality, unattended_rate, weighted_score, TaskScore};
+use score::{
+    bootstrap_ci95, category_means, diff_minimality, unattended_rate, weighted_score, TaskScore,
+};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -23,14 +25,21 @@ fn main() {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--engine" => engine = args.next().unwrap_or_else(|| die("missing --engine value")),
-            "--corpus" => corpus = PathBuf::from(args.next().unwrap_or_else(|| die("missing --corpus"))),
+            "--corpus" => {
+                corpus = PathBuf::from(args.next().unwrap_or_else(|| die("missing --corpus")))
+            }
             "--out" => out = PathBuf::from(args.next().unwrap_or_else(|| die("missing --out"))),
             "--limit" => {
                 let raw = args.next().unwrap_or_else(|| die("missing --limit"));
-                limit = Some(raw.parse().unwrap_or_else(|_| die("limit must be a number")));
+                limit = Some(
+                    raw.parse()
+                        .unwrap_or_else(|_| die("limit must be a number")),
+                );
             }
             "--help" => {
-                println!("gade-eval --engine stub|qwencloud [--corpus dir] [--out file] [--limit N]");
+                println!(
+                    "gade-eval --engine stub|qwencloud [--corpus dir] [--out file] [--limit N]"
+                );
                 return;
             }
             other => die(&format!("unknown argument {other}")),
@@ -40,13 +49,17 @@ fn main() {
         die("engine must be stub or qwencloud");
     }
 
-    let key = if engine == "qwencloud" { qwen_key() } else { None };
+    let key = if engine == "qwencloud" {
+        qwen_key()
+    } else {
+        None
+    };
     if engine == "qwencloud" && key.is_none() {
         let body = json!({
             "engine": "qwencloud",
             "score_kind": null,
             "skipped": true,
-            "reason": "secret provider-qwencloud is not set",
+            "reason": qwen_skip_reason(),
             "weighted_score": null,
             "ci95": null,
             "unattended_completion_rate": null,
@@ -68,7 +81,8 @@ fn main() {
         die("corpus has no tasks");
     }
 
-    let data_dir = std::env::temp_dir().join(format!("gade-eval-{}-{}", std::process::id(), engine));
+    let data_dir =
+        std::env::temp_dir().join(format!("gade-eval-{}-{}", std::process::id(), engine));
     let _ = fs::remove_dir_all(&data_dir);
     fs::create_dir_all(&data_dir).unwrap_or_else(|e| die(&e.to_string()));
     let mut core = Core::spawn(&data_dir).unwrap_or_else(|e| die(&e));
@@ -164,7 +178,12 @@ fn main() {
     );
 }
 
-fn run_task(core: &mut Core, corpus: &Path, task: &Value, engine: &str) -> Result<TaskScore, String> {
+fn run_task(
+    core: &mut Core,
+    corpus: &Path,
+    task: &Value,
+    engine: &str,
+) -> Result<TaskScore, String> {
     let id = task["id"].as_str().unwrap_or("task").to_string();
     let category = task["category"].as_str().unwrap_or("").to_string();
     let fixture = task["fixture"].as_str().unwrap_or("");
@@ -175,7 +194,10 @@ fn run_task(core: &mut Core, corpus: &Path, task: &Value, engine: &str) -> Resul
     core.rpc("workspace.open", json!({ "path": root }))?;
 
     let checks = task["checks"].as_array().cloned().unwrap_or_default();
-    let writes = task["oracle"]["writes"].as_array().cloned().unwrap_or_default();
+    let writes = task["oracle"]["writes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     let expected: Vec<String> = writes
         .iter()
         .filter_map(|w| w["path"].as_str().map(str::to_string))
@@ -185,10 +207,7 @@ fn run_task(core: &mut Core, corpus: &Path, task: &Value, engine: &str) -> Resul
         for write in &writes {
             let path = write["path"].as_str().unwrap_or("");
             let content = write["content"].as_str().unwrap_or("");
-            core.rpc(
-                "file.write",
-                json!({ "path": path, "content": content }),
-            )?;
+            core.rpc("file.write", json!({ "path": path, "content": content }))?;
         }
         let answer = task["oracle"]["answer"].as_str().unwrap_or("").to_string();
         (answer, expected.clone())
@@ -230,7 +249,11 @@ fn run_task(core: &mut Core, corpus: &Path, task: &Value, engine: &str) -> Resul
             passed += 1;
         }
     }
-    let tests = if total == 0 { 1.0 } else { passed as f64 / total as f64 };
+    let tests = if total == 0 {
+        1.0
+    } else {
+        passed as f64 / total as f64
+    };
     let minimality = diff_minimality(&expected, &actual);
     Ok(TaskScore {
         id,
@@ -258,17 +281,38 @@ fn configure_qwen(core: &mut Core, key: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn qwen_skip_reason() -> String {
+    let stored = std::env::var("GADE_QWEN_API_KEY")
+        .ok()
+        .map(|key| key.trim().to_string())
+        .filter(|key| !key.is_empty())
+        .or_else(|| {
+            gade_platform::secrets::get("provider-qwencloud")
+                .ok()
+                .flatten()
+        });
+    match stored {
+        Some(key) if gade_platform::secrets::looks_like_error_secret(&key) => {
+            let fault = gade_platform::secrets::key_fault(&key).unwrap_or("error text");
+            format!(
+                "stored Qwen key looks like an error ({fault}). Clear it in the desktop window and paste the real Token Plan key."
+            )
+        }
+        _ => "secret provider-qwencloud is not set".into(),
+    }
+}
+
 fn qwen_key() -> Option<String> {
     if let Ok(key) = std::env::var("GADE_QWEN_API_KEY") {
         let key = key.trim().to_string();
-        if !key.is_empty() {
+        if !key.is_empty() && !gade_platform::secrets::looks_like_error_secret(&key) {
             return Some(key);
         }
     }
     gade_platform::secrets::get("provider-qwencloud")
         .ok()
         .flatten()
-        .filter(|k| !k.trim().is_empty())
+        .filter(|k| !k.trim().is_empty() && !gade_platform::secrets::looks_like_error_secret(k))
 }
 
 fn redact_owned(err: &str, key: &str) -> String {
@@ -325,7 +369,8 @@ impl Core {
             if n == 0 {
                 return Err("gade-core closed the pipe".into());
             }
-            let msg: Value = serde_json::from_str(buf.trim()).map_err(|e| format!("bad core line: {e}"))?;
+            let msg: Value =
+                serde_json::from_str(buf.trim()).map_err(|e| format!("bad core line: {e}"))?;
             if msg.get("ok").is_some() && msg.get("id").and_then(|v| v.as_u64()) == Some(id) {
                 if msg["ok"].as_bool() == Some(true) {
                     return Ok(msg["result"].clone());
@@ -349,7 +394,11 @@ fn core_bin() -> PathBuf {
         return PathBuf::from(explicit);
     }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let name = if cfg!(windows) { "gade-core.exe" } else { "gade-core" };
+    let name = if cfg!(windows) {
+        "gade-core.exe"
+    } else {
+        "gade-core"
+    };
     let debug = root.join("target/debug").join(name);
     if debug.is_file() {
         debug
@@ -383,7 +432,8 @@ fn load_tasks(dir: &Path) -> Vec<Value> {
             continue;
         }
         let text = fs::read_to_string(&path).unwrap_or_else(|e| die(&e.to_string()));
-        let value: Value = serde_json::from_str(&text).unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
+        let value: Value = serde_json::from_str(&text)
+            .unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
         tasks.push(value);
     }
     tasks
@@ -411,7 +461,9 @@ fn snapshot_files(root: &Path) -> std::collections::HashMap<String, String> {
 }
 
 fn walk_files(root: &Path, dir: &Path, out: &mut std::collections::HashMap<String, String>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();

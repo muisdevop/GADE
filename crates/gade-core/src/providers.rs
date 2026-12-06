@@ -114,6 +114,7 @@ pub fn validate_custom(endpoint: &str, family: &str) -> Result<(), String> {
 }
 
 /// Live chat call. The API key is passed by value from the keystore and must not be logged.
+/// Fault text stored as a key is refused before any HTTP request.
 pub fn chat(
     family: &str,
     endpoint: &str,
@@ -133,6 +134,9 @@ pub fn chat_streaming(
     user_text: &str,
     mut on_delta: impl FnMut(&str),
 ) -> Result<ChatResult, String> {
+    if gade_platform::secrets::looks_like_error_secret(api_key) {
+        return Err(gade_platform::secrets::BAD_API_KEY_MESSAGE.into());
+    }
     match family {
         "openai" => chat_openai_stream(endpoint, model, api_key, user_text, &mut on_delta),
         "anthropic" => chat_anthropic_stream(endpoint, model, api_key, user_text, &mut on_delta),
@@ -291,5 +295,21 @@ mod tests {
         assert!(a.get("messages").is_some());
         let o = build_chat_request("openai", "m", "hi").unwrap();
         assert_eq!(o["messages"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn refuses_fault_text_before_http() {
+        let bad = "NO_IPC: Tauri IPC is not available in this page";
+        let err = chat("openai", "http://127.0.0.1:1/v1", "qwen-plus", bad, "hi").unwrap_err();
+        assert_eq!(err, gade_platform::secrets::BAD_API_KEY_MESSAGE);
+        let err = chat(
+            "anthropic",
+            "http://127.0.0.1:1",
+            "qwen-plus",
+            "PROVIDER: provider HTTP error: Bad Header: invalid header",
+            "hi",
+        )
+        .unwrap_err();
+        assert_eq!(err, gade_platform::secrets::BAD_API_KEY_MESSAGE);
     }
 }

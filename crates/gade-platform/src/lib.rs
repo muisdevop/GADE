@@ -9,6 +9,7 @@ pub mod job;
 pub mod paths;
 pub mod pipe;
 pub mod pty;
+pub mod sandbox;
 pub mod secrets;
 
 pub use fsx::{atomic_write, content_hash};

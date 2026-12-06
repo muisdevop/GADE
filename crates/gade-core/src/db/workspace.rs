@@ -270,6 +270,25 @@ impl WorkspaceDb {
         Ok(())
     }
 
+    /// A second session on this checkout. It does not take the write lease.
+    pub fn create_session(&self, kind: &str) -> Result<String, Fault> {
+        if kind.is_empty()
+            || !kind
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return Err(("BAD_PARAMS".into(), "invalid session kind".into()));
+        }
+        let id = ulid::Ulid::new().to_string();
+        self.conn
+            .execute(
+                "INSERT INTO sessions(id, kind, created_at) VALUES (?1, ?2, ?3)",
+                rusqlite::params![id, kind, now_ms()],
+            )
+            .map_err(|e| ("IO".to_string(), e.to_string()))?;
+        Ok(id)
+    }
+
     pub fn mark_journal_applied(&self, id: &str, result: &Value) -> Result<(), Fault> {
         let json = serde_json::to_string(result).map_err(|e| ("IO".to_string(), e.to_string()))?;
         self.conn

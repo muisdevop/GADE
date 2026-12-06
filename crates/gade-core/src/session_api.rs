@@ -259,9 +259,19 @@ impl State {
             acc += len;
         }
         if keep_start == 0 {
-            keep_start = msgs.len() - 1;
-        }
-        if keep_start == 0 {
+            if tool_dropped > 0 {
+                self.emit(
+                    "context.compacted",
+                    None,
+                    json!({
+                        "stage": "tool_bodies",
+                        "dropped": tool_dropped,
+                        "tool_bodies_dropped": tool_dropped,
+                        "summary": false,
+                        "budget_chars": CONTEXT_BUDGET_CHARS,
+                    }),
+                )?;
+            }
             return Ok(());
         }
         let dropped = &msgs[..keep_start];

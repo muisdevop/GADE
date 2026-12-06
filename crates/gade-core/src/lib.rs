@@ -10,6 +10,7 @@ pub mod ignore_walk;
 mod index_api;
 mod index_worker;
 pub mod memory;
+mod policy;
 pub mod protocol;
 pub mod providers;
 pub mod search;
@@ -351,7 +352,10 @@ impl State {
 
             "exec.tier" => Ok(json!({
                 "tier": "direct",
-                "sandboxed_available": false,
+                "default_tier": "direct",
+                "sandboxed_available": gade_platform::sandbox::available(),
+                "sandboxed_status": "upcoming",
+                "note": gade_platform::sandbox::STATUS,
                 "direct_ack": self.direct_ack,
                 "timeout_secs": tools::EXEC_TIMEOUT_SECS,
                 "output_ceiling": tools::EXEC_OUTPUT_CEILING,
@@ -460,6 +464,7 @@ impl State {
             "secrets.set" => {
                 let name = required_str(&params, "name")?;
                 let value = required_str(&params, "value")?;
+                reject_stored_api_key(&value)?;
                 gade_platform::secrets::set(&name, &value).map_err(|e| ("SECRETS".into(), e))?;
                 self.global.secret_index_add(&name)?;
                 self.audit(
@@ -504,6 +509,8 @@ impl State {
                 "configured": self.global.list_provider_configs()?,
                 "default": self.global.default_provider()?,
             })),
+            "providers.key_status" => self.provider_key_status(&params),
+            "providers.key_status" => self.provider_key_status(&params),
             "providers.set_default" => {
                 let id = required_str(&params, "id")?;
                 if self.global.get_provider_config(&id)?.is_none() {
@@ -522,7 +529,8 @@ impl State {
                 let secret_name = optional_str(&params, "secret_name")
                     .unwrap_or_else(|| format!("provider-{id}"));
                 if let Some(key) = optional_str(&params, "api_key") {
-                    gade_platform::secrets::set(&secret_name, &key)
+                    let key = reject_new_api_key(&key)?;
+                    gade_platform::secrets::set(&secret_name, key)
                         .map_err(|e| ("SECRETS".into(), e))?;
                     self.global.secret_index_add(&secret_name)?;
                 }
@@ -570,6 +578,9 @@ impl State {
                     }
                     Err(e) => return Err(("SECRETS".into(), e)),
                 };
+                // A previous failed save may have stored fault text. Refuse it before HTTP
+                // so it is never placed on Authorization or x-api-key.
+                reject_stored_api_key(&api_key)?;
                 let session = self.workspace.as_ref().map(|w| w.session_id.clone());
                 // Collect deltas first (emit after key is dropped to avoid holding secrets across I/O events).
                 let mut deltas: Vec<String> = Vec::new();
@@ -626,6 +637,15 @@ impl State {
 
             "terminal.run" => {
                 let command = required_str(&params, "command")?;
+                if let Some(reason) = policy::denied_command(&command) {
+                    return Err(("DENIED".into(), reason));
+                }
+                if params.get("tier").and_then(|v| v.as_str()) == Some("sandboxed") {
+                    return Err((
+                        "SANDBOX_UNAVAILABLE".into(),
+                        gade_platform::sandbox::UNAVAILABLE.into(),
+                    ));
+                }
                 let mode = self.workspace()?.db.mode()?;
                 if mode == "chat" {
                     return Err(("DENIED".into(), "terminal.run denied in chat mode".into()));
@@ -790,11 +810,22 @@ impl State {
                 }))
             }
 
-            "session.revert" => self.session_revert(None),
+            "session.revert" => self.session_revert(None, &params),
 
             "file.revert" => {
                 let path = required_str(&params, "path")?;
-                self.session_revert(Some(path))
+                self.session_revert(Some(path), &params)
+            }
+
+            "session.create" => {
+                let kind = optional_str(&params, "kind").unwrap_or_else(|| "agent".into());
+                let id = self.workspace()?.db.create_session(&kind)?;
+                let lease = self.workspace()?.db.write_lease()?;
+                Ok(json!({
+                    "session": id,
+                    "lease": lease,
+                    "can_write": lease.as_deref() == Some(id.as_str()),
+                }))
             }
 
             "journal.list" => {
@@ -843,7 +874,10 @@ impl State {
         resolve_pending_journal(&ws, &db)?;
         self.global.touch_recent(&root)?;
         let project_id = db.root_hash.clone();
-        db.set_write_lease(&session_id)?;
+        match db.write_lease()? {
+            Some(existing) if existing != session_id => {}
+            _ => db.set_write_lease(&session_id)?,
+        }
         self.workspace = Some(OpenedWorkspace {
             ws,
             db,
@@ -958,12 +992,26 @@ impl State {
             };
             (opened.session_id.clone(), actor.to_string())
         };
-        if actor == "agent" {
-            if let Some(lease) = self.workspace()?.db.write_lease()? {
-                if lease != session {
+        let as_session = optional_str(&params, "session");
+        let writer = as_session.clone().unwrap_or_else(|| session.clone());
+        if actor == "agent" || as_session.is_some() {
+            if let Some(reason) = policy::denied_secret_path(&rel) {
+                return Err(("DENIED".into(), reason));
+            }
+            match self.workspace()?.db.write_lease()? {
+                Some(lease) if lease == writer => {}
+                Some(lease) => {
                     return Err((
                         "NO_LEASE".into(),
-                        format!("write lease held by session {lease}"),
+                        format!(
+                            "write lease held by session {lease}; session {writer} cannot write"
+                        ),
+                    ));
+                }
+                None => {
+                    return Err((
+                        "NO_LEASE".into(),
+                        format!("no write lease; session {writer} cannot write"),
                     ));
                 }
             }
@@ -1034,21 +1082,23 @@ impl State {
         // Live model path for free-form prompts when a provider is configured.
         if !is_stub_command(&text) {
             if let Some(pid) = provider_id {
+                let (extra, cites) = self.retrieval_context(&text);
                 let mut prompt = text.clone();
-                let extra = self.retrieval_appendix(&text);
                 if !extra.is_empty() {
                     prompt.push_str(&extra);
                 }
                 let chat = self.handle("providers.chat", json!({ "id": pid, "text": prompt }))?;
-                let reply = chat
+                let mut reply = chat
                     .get("text")
                     .and_then(|t| t.as_str())
                     .unwrap_or("(empty provider reply)")
                     .to_string();
+                reply.push_str(&citation_footer(&cites));
                 let meta = json!({
                     "provider": pid,
                     "latency_ms": chat.get("latency_ms"),
                     "streamed": chat.get("streamed"),
+                    "links": cites,
                 });
                 self.workspace()?
                     .db
@@ -1064,6 +1114,8 @@ impl State {
                     "proposals": [],
                     "mode": mode,
                     "provider": pid,
+                    "context": extra,
+                    "citations": cites,
                     "usage": {
                         "latency_ms": chat.get("latency_ms"),
                         "input_tokens": chat.get("input_tokens"),
@@ -1075,17 +1127,39 @@ impl State {
 
         let mut turn =
             run_stub(&mode, &text, &root, &excludes).map_err(|e| ("AGENT".to_string(), e))?;
-        if !is_stub_command(&text) {
-            turn.reply.push_str(&self.retrieval_appendix(&text));
+        let (extra, cites) = if is_stub_command(&text) {
+            (String::new(), Vec::new())
+        } else {
+            self.retrieval_context(&text)
+        };
+        turn.reply.push_str(&citation_footer(&cites));
+        if mode == "chat" {
+            turn.proposals.clear();
         }
 
         let mut created = Vec::new();
-        let mut links = Vec::new();
-        for draft in turn.proposals {
-            if mode == "chat" {
-                continue;
-            }
-            // Semi-auto / Full access: write then review (journaled).
+        let mut links = cites.clone();
+        let blocked: Vec<String> = turn
+            .proposals
+            .iter()
+            .filter_map(|draft| {
+                policy::denied_secret_path(&draft.path)
+                    .map(|reason| format!("{} ({reason})", draft.path))
+            })
+            .collect();
+        if !blocked.is_empty() {
+            let reason = format!(
+                "denied; nothing in this batch was written or proposed: {}",
+                blocked.join("; ")
+            );
+            turn.proposals.clear();
+            turn.reply.push_str(&format!("\n{reason}"));
+            links.push(json!({ "kind": "denied", "reason": reason }));
+        }
+        let proposals = std::mem::take(&mut turn.proposals);
+        for draft in proposals {
+            let diags = gade_index::syntax_diagnostics(&draft.path, &draft.content);
+            turn.reply.push_str(&diag_note(&diags));
             if matches!(mode.as_str(), "semi" | "full") {
                 let path = self.workspace()?.ws.resolve(&draft.path)?;
                 let before = std::fs::read(&path).unwrap_or_default();
@@ -1101,6 +1175,8 @@ impl State {
                     "path": draft.path,
                     "applied": true,
                     "write": write,
+                    "diagnostics": diags,
+                    "diagnostics_source": "tree-sitter",
                 }));
                 links.push(json!({ "kind": "file", "path": draft.path, "applied": true }));
                 continue;
@@ -1121,7 +1197,13 @@ impl State {
                 None,
                 json!({ "id": id, "path": draft.path, "base_hash": base_hash }),
             )?;
-            created.push(json!({ "id": id, "path": draft.path, "applied": false }));
+            created.push(json!({
+                "id": id,
+                "path": draft.path,
+                "applied": false,
+                "diagnostics": diags,
+                "diagnostics_source": "tree-sitter",
+            }));
             links.push(json!({ "kind": "proposal", "id": id, "path": draft.path }));
         }
 
@@ -1172,6 +1254,8 @@ impl State {
             "tool": tool_result,
             "approval": approval,
             "links": links,
+            "context": extra,
+            "citations": cites,
         }))
     }
 
@@ -1267,6 +1351,9 @@ impl State {
             self.turn_allow.clear();
             return Ok(ToolOutcome::Denied("agent cancelled".into()));
         }
+        if let Some(reason) = policy::denied_tool(name, &args) {
+            return Ok(ToolOutcome::Denied(reason));
+        }
         let risk = tool_risk(name).ok_or(("NO_TOOL".into(), format!("unknown tool {name}")))?;
         let policy = decision_for(mode, risk);
         if policy == "deny" {
@@ -1337,6 +1424,15 @@ impl State {
                     return Err(("DENIED".into(), "exec denied in chat".into()));
                 }
                 let command = required_str(&args, "command")?;
+                if let Some(reason) = policy::denied_command(&command) {
+                    return Err(("DENIED".into(), reason));
+                }
+                if args.get("tier").and_then(|v| v.as_str()) == Some("sandboxed") {
+                    return Err((
+                        "SANDBOX_UNAVAILABLE".into(),
+                        gade_platform::sandbox::UNAVAILABLE.into(),
+                    ));
+                }
                 let timeout_secs = args
                     .get("timeout_secs")
                     .and_then(|v| v.as_u64())
@@ -1380,7 +1476,10 @@ impl State {
                     (opened.ws.root().to_path_buf(), opened.db.excludes()?)
                 };
                 let mut lines = Vec::new();
-                let hits = search::run_search(&root, &excludes, &sp, |hit| {
+                let _hits = search::run_search(&root, &excludes, &sp, |hit| {
+                    if policy::denied_secret_path(&hit.path).is_some() {
+                        return;
+                    }
                     lines.push(json!({
                         "path": hit.path,
                         "line": hit.line,
@@ -1388,7 +1487,7 @@ impl State {
                     }));
                 })
                 .map_err(|e| ("BAD_PARAMS".into(), e))?;
-                json!({ "hits": hits, "results": lines })
+                json!({ "hits": lines.len(), "results": lines })
             }
             "git_status" => {
                 let root = self.workspace()?.ws.root().to_path_buf();
@@ -1438,7 +1537,32 @@ impl State {
         Ok(())
     }
 
-    fn session_revert(&mut self, only_path: Option<String>) -> Result<Value, (String, String)> {
+    fn session_revert(
+        &mut self,
+        only_path: Option<String>,
+        params: &Value,
+    ) -> Result<Value, (String, String)> {
+        let mut dirty: HashSet<String> = params
+            .get("dirty_paths")
+            .and_then(|v| v.as_array())
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (path, content) in self.workspace()?.db.all_drafts()? {
+            let on_disk = self
+                .workspace()?
+                .ws
+                .resolve(&path)
+                .ok()
+                .and_then(|disk| std::fs::read_to_string(disk).ok())
+                .unwrap_or_default();
+            if content != on_disk {
+                dirty.insert(path);
+            }
+        }
         let session = self.workspace()?.session_id.clone();
         let rows = self.workspace()?.db.journal_for_session(&session)?;
         // Last write per path wins as the checkpoint base (pre-image of first change).
@@ -1468,6 +1592,13 @@ impl State {
         let mut restored = Vec::new();
         let mut skipped = Vec::new();
         for (path, (before_bytes, _before_hash)) in first_preimage {
+            if dirty.contains(&path) {
+                skipped.push(json!({
+                    "path": path,
+                    "reason": "dirty_user_edit",
+                }));
+                continue;
+            }
             let last = last_after.get(&path).cloned().unwrap_or_default();
             let disk_path = self.workspace()?.ws.resolve(&path)?;
             let current = std::fs::read(&disk_path).unwrap_or_default();
@@ -1781,6 +1912,95 @@ impl State {
         }
     }
 
+    fn provider_key_status(&self, params: &Value) -> Result<Value, (String, String)> {
+        let id = optional_str(params, "id").unwrap_or_else(|| "qwencloud".into());
+        let secret_name = if let Some(cfg) = self.global.get_provider_config(&id)? {
+            cfg["secret_name"].as_str().unwrap_or("").to_string()
+        } else {
+            providers::builtins()
+                .into_iter()
+                .find(|b| b["id"].as_str() == Some(id.as_str()))
+                .and_then(|b| b["secret_name"].as_str().map(str::to_string))
+                .unwrap_or_default()
+        };
+        if secret_name.is_empty() {
+            return Ok(json!({ "id": id, "present": false, "usable": false }));
+        }
+        match gade_platform::secrets::get(&secret_name) {
+            Ok(None) => Ok(json!({
+                "id": id,
+                "secret_name": secret_name,
+                "present": false,
+                "usable": false,
+            })),
+            Ok(Some(key)) => {
+                if let Some(fault) = gade_platform::secrets::key_fault(&key) {
+                    Ok(json!({
+                        "id": id,
+                        "secret_name": secret_name,
+                        "present": true,
+                        "usable": false,
+                        "fault": fault,
+                    }))
+                } else {
+                    Ok(json!({
+                        "id": id,
+                        "secret_name": secret_name,
+                        "present": true,
+                        "usable": true,
+                    }))
+                }
+            }
+            Err(e) => Err(("SECRETS".into(), e)),
+        }
+    }
+
+    fn provider_key_status(&self, params: &Value) -> Result<Value, (String, String)> {
+        let id = optional_str(params, "id").unwrap_or_else(|| "qwencloud".into());
+        let secret_name = if let Some(cfg) = self.global.get_provider_config(&id)? {
+            cfg["secret_name"]
+                .as_str()
+                .unwrap_or("")
+                .to_string()
+        } else {
+            providers::builtins()
+                .into_iter()
+                .find(|b| b["id"].as_str() == Some(id.as_str()))
+                .and_then(|b| b["secret_name"].as_str().map(str::to_string))
+                .unwrap_or_default()
+        };
+        if secret_name.is_empty() {
+            return Ok(json!({ "id": id, "present": false, "usable": false }));
+        }
+        match gade_platform::secrets::get(&secret_name) {
+            Ok(None) => Ok(json!({
+                "id": id,
+                "secret_name": secret_name,
+                "present": false,
+                "usable": false,
+            })),
+            Ok(Some(key)) => {
+                if let Some(fault) = gade_platform::secrets::key_fault(&key) {
+                    Ok(json!({
+                        "id": id,
+                        "secret_name": secret_name,
+                        "present": true,
+                        "usable": false,
+                        "fault": fault,
+                    }))
+                } else {
+                    Ok(json!({
+                        "id": id,
+                        "secret_name": secret_name,
+                        "present": true,
+                        "usable": true,
+                    }))
+                }
+            }
+            Err(e) => Err(("SECRETS".into(), e)),
+        }
+    }
+
     fn workspace(&self) -> Result<&OpenedWorkspace, (String, String)> {
         self.workspace
             .as_ref()
@@ -1810,6 +2030,81 @@ enum ToolOutcome {
     Ran(Value),
     Pending(Value),
     Denied(String),
+}
+
+fn citation_footer(cites: &[Value]) -> String {
+    if cites.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\n");
+    for cite in cites {
+        let path = cite.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let line = cite.get("line").and_then(|v| v.as_i64()).unwrap_or(0);
+        if !path.is_empty() {
+            out.push_str(&format!("{path}:{line}\n"));
+        }
+    }
+    out
+}
+
+fn diag_note(diags: &[Value]) -> String {
+    if diags.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\ntree-sitter:");
+    for diag in diags.iter().take(4) {
+        let line = diag.get("line").and_then(|v| v.as_i64()).unwrap_or(0);
+        let message = diag
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("syntax error");
+        out.push_str(&format!(" {line}: {message};"));
+    }
+    out
+}
+
+fn reject_stored_api_key(api_key: &str) -> Result<(), (String, String)> {
+    if gade_platform::secrets::looks_like_error_secret(api_key) {
+        return Err((
+            "BAD_KEY".into(),
+            gade_platform::secrets::BAD_API_KEY_MESSAGE.into(),
+        ));
+    }
+    Ok(())
+}
+
+fn reject_new_api_key(api_key: &str) -> Result<&str, (String, String)> {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return Err((
+            "BAD_KEY".into(),
+            "API key is empty. Paste the real Qwen Token Plan key and click Save Qwen.".into(),
+        ));
+    }
+    reject_stored_api_key(api_key)?;
+    Ok(api_key)
+}
+
+fn reject_stored_api_key(api_key: &str) -> Result<(), (String, String)> {
+    if gade_platform::secrets::looks_like_error_secret(api_key) {
+        return Err((
+            "BAD_KEY".into(),
+            gade_platform::secrets::BAD_API_KEY_MESSAGE.into(),
+        ));
+    }
+    Ok(())
+}
+
+fn reject_new_api_key(api_key: &str) -> Result<&str, (String, String)> {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return Err((
+            "BAD_KEY".into(),
+            "API key is empty. Paste the real Qwen Token Plan key and click Save Qwen.".into(),
+        ));
+    }
+    reject_stored_api_key(api_key)?;
+    Ok(api_key)
 }
 
 fn required_str(params: &Value, key: &str) -> Result<String, (String, String)> {
@@ -2283,6 +2578,169 @@ mod tests {
         let dump = format!("{:?}", audit.result.unwrap());
         assert!(!dump.contains("sk-test-not-logged"));
         let _ = st.dispatch(req(9, "secrets.delete", json!({ "name": secret_name })));
+    }
+
+    struct SecretCleanup(String);
+
+    impl Drop for SecretCleanup {
+        fn drop(&mut self) {
+            let _ = gade_platform::secrets::delete(&self.0);
+        }
+    }
+
+    #[test]
+    fn stored_fault_text_is_bad_key() {
+        let fault = reject_stored_api_key("NO_IPC: Tauri IPC is not available").unwrap_err();
+        assert_eq!(fault.0, "BAD_KEY");
+        assert!(fault.1.contains("Save Qwen"), "{}", fault.1);
+        assert!(reject_stored_api_key("sk-real-token").is_ok());
+        assert!(reject_stored_api_key("").is_ok());
+        let empty = reject_new_api_key("  ").unwrap_err();
+        assert_eq!(empty.0, "BAD_KEY");
+    }
+
+    #[test]
+    fn configure_rejects_fault_text_and_replaces_secret() {
+        let g = lock_env();
+        let (mut st, _data) = fresh_state(&g);
+        let secret_name = format!(
+            "gade-badkey-{}-{}",
+            std::process::id(),
+            TEST_SEQ.fetch_add(1, Ordering::SeqCst)
+        );
+        let _cleanup = SecretCleanup(secret_name.clone());
+        let endpoint = "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1";
+        let fault_text = "NO_IPC: Tauri IPC is not available in this page, so commands cannot run.";
+        let bad = st.dispatch(req(
+            1,
+            "providers.configure",
+            json!({
+                "id": "qwencloud",
+                "family": "openai",
+                "endpoint": endpoint,
+                "model": "qwen-plus",
+                "api_key": fault_text,
+                "secret_name": secret_name,
+            }),
+        ));
+        assert!(!bad.ok);
+        let err = bad.error.expect("fault");
+        assert_eq!(err.code, "BAD_KEY");
+        assert!(err.message.contains("Save Qwen"), "{}", err.message);
+        assert!(gade_platform::secrets::get(&secret_name).unwrap().is_none());
+
+        let empty = st.dispatch(req(
+            2,
+            "providers.configure",
+            json!({
+                "id": "qwencloud",
+                "family": "openai",
+                "endpoint": endpoint,
+                "model": "qwen-plus",
+                "api_key": "  ",
+                "secret_name": secret_name,
+            }),
+        ));
+        assert!(!empty.ok);
+        assert_eq!(empty.error.expect("empty fault").code, "BAD_KEY");
+
+        let denied = st.dispatch(req(
+            3,
+            "secrets.set",
+            json!({ "name": secret_name, "value": "PROVIDER: provider HTTP error: Bad Header" }),
+        ));
+        assert!(!denied.ok);
+        assert_eq!(denied.error.expect("secrets fault").code, "BAD_KEY");
+        assert!(gade_platform::secrets::get(&secret_name).unwrap().is_none());
+
+        let first = st.dispatch(req(
+            4,
+            "providers.configure",
+            json!({
+                "id": "qwencloud",
+                "family": "openai",
+                "endpoint": endpoint,
+                "model": "qwen-plus",
+                "api_key": "sk-first-key",
+                "secret_name": secret_name,
+            }),
+        ));
+        assert!(first.ok, "{:?}", first.error);
+        assert_eq!(
+            gade_platform::secrets::get(&secret_name)
+                .unwrap()
+                .as_deref(),
+            Some("sk-first-key")
+        );
+        let second = st.dispatch(req(
+            5,
+            "providers.configure",
+            json!({
+                "id": "qwencloud",
+                "family": "openai",
+                "endpoint": endpoint,
+                "model": "qwen-plus",
+                "api_key": "sk-second-key",
+                "secret_name": secret_name,
+            }),
+        ));
+        assert!(second.ok, "{:?}", second.error);
+        assert_eq!(
+            gade_platform::secrets::get(&secret_name)
+                .unwrap()
+                .as_deref(),
+            Some("sk-second-key")
+        );
+    }
+
+    #[test]
+    fn chat_refuses_a_previously_stored_fault_text() {
+        let g = lock_env();
+        let (mut st, _data) = fresh_state(&g);
+        let secret_name = format!(
+            "gade-chatkey-{}-{}",
+            std::process::id(),
+            TEST_SEQ.fetch_add(1, Ordering::SeqCst)
+        );
+        let _cleanup = SecretCleanup(secret_name.clone());
+        let stored = "NO_IPC: Tauri IPC is not available in this page";
+        gade_platform::secrets::set_raw_for_test(&secret_name, stored).unwrap();
+        let configured = st.dispatch(req(
+            1,
+            "providers.configure",
+            json!({
+                "id": "qwencloud",
+                "family": "openai",
+                "endpoint": "http://127.0.0.1:1/v1",
+                "model": "qwen-plus",
+                "secret_name": secret_name,
+            }),
+        ));
+        assert!(configured.ok, "{:?}", configured.error);
+        let chat = st.dispatch(req(
+            2,
+            "providers.chat",
+            json!({ "id": "qwencloud", "text": "hello" }),
+        ));
+        assert!(!chat.ok);
+        let err = chat.error.expect("chat fault");
+        assert_eq!(err.code, "BAD_KEY");
+        assert!(err.message.contains("Save Qwen"), "{}", err.message);
+        assert!(!err.message.contains("NO_IPC"), "{}", err.message);
+        assert!(!err.message.contains("HTTP"), "{}", err.message);
+        assert_eq!(
+            gade_platform::secrets::get(&secret_name)
+                .unwrap()
+                .as_deref(),
+            Some(stored)
+        );
+        let status = st.dispatch(req(3, "providers.key_status", json!({ "id": "qwencloud" })));
+        assert!(status.ok, "{:?}", status.error);
+        let body = status.result.expect("status");
+        assert_eq!(body["present"], true);
+        assert_eq!(body["usable"], false);
+        assert_eq!(body["fault"], "NO_IPC");
+        assert!(body.get("value").is_none());
     }
 
     #[test]

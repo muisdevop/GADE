@@ -20,3 +20,6 @@ ignore.workspace = true
 regex.workspace = true
 ureq.workspace = true
 similar.workspace = true
+
+[dev-dependencies]
+gade-platform = { path = "../gade-platform", features = ["test-utils"] }

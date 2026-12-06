@@ -51,10 +51,11 @@ type Hunk = {
   old_text: string;
   new_text: string;
 };
+type ChatLink = { kind: string; path?: string; line?: number; tool?: string; id?: string };
 type ChatMsg = {
   role: string;
   content: string;
-  meta?: { links?: { kind: string; path?: string; tool?: string; id?: string }[] };
+  meta?: { links?: ChatLink[] };
 };
 type Approval = {
   id: string;
@@ -105,6 +106,49 @@ function presetActionLabel(preset: Preset): string {
   return preset.label;
 }
 
+/** Keep in step with `secrets::looks_like_error_secret`. */
+const BAD_API_KEY_MESSAGE =
+  "This text is an error message from a previous failed save. Paste the real Qwen Token Plan key and click Save Qwen.";
+
+function apiKeyLooksLikeError(key: string): boolean {
+  const value = key.trim();
+  if (!value) return false;
+  const upper = value.toUpperCase();
+  const markers = [
+    "NO_IPC",
+    "TAURI IPC",
+    "PROVIDER:",
+    "INVALID HEADER",
+    "BAD HEADER",
+    "PROVIDER HTTP ERROR",
+    "CORE CALL FAILED",
+    "IS NOT AVAILABLE",
+  ];
+  if (markers.some((marker) => upper.includes(marker))) return true;
+  const prefixes = [
+    "SECRETS:",
+    "SECRETS/",
+    "BAD_KEY:",
+    "NO_SECRET:",
+    "NO_PROVIDER:",
+    "BAD_PARAMS:",
+    "BAD_RESPONSE:",
+    "UNKNOWN:",
+  ];
+  if (prefixes.some((prefix) => upper.startsWith(prefix))) return true;
+  return !/^[\x21-\x7e]+$/.test(value);
+}
+
+function providerKeyAttention(status: Status): boolean {
+  if (status.kind !== "error") return false;
+  return (
+    status.text.includes("BAD_KEY") ||
+    status.text.includes("Save Qwen") ||
+    status.text.includes("API key") ||
+    status.text.includes("Qwen key")
+  );
+}
+
 type DockTab = "review" | "problems" | "terminal" | "git";
 type AgentPhase = "idle" | "running" | "paused" | "waiting";
 
@@ -119,6 +163,12 @@ function baseName(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
+function approvalCommand(approval: Approval): string {
+  const command = approval.payload?.command;
+  if (typeof command === "string" && command.trim()) return command;
+  return JSON.stringify(approval.payload ?? {}, null, 2);
+}
+
 function hunkLines(text: string): string[] {
   if (!text) return [];
   const parts = text.split("\n");
@@ -129,10 +179,12 @@ function hunkLines(text: string): string[] {
 function ProviderChrome({
   configured,
   providerId,
+  forceOpen,
   children,
 }: {
   configured: boolean;
   providerId: string | null;
+  forceOpen: boolean;
   children: ReactNode;
 }) {
   if (!configured) {
@@ -144,7 +196,7 @@ function ProviderChrome({
     );
   }
   return (
-    <details className="provider-box">
+    <details className="provider-box" open={forceOpen ? true : undefined}>
       <summary>Provider · {providerId}</summary>
       {children}
     </details>
@@ -198,8 +250,10 @@ export default function App() {
   const [treeHeight, setTreeHeight] = useState(240);
   const [blamePreview, setBlamePreview] = useState<string | null>(null);
   const [providerDefault, setProviderDefault] = useState<string | null>(null);
+  // Only the password input writes this. Status and fault text never go here.
   const [providerKey, setProviderKey] = useState("");
   const [providerBusy, setProviderBusy] = useState<string | null>(null);
+  const [keyFault, setKeyFault] = useState<string | null>(null);
   const [gitInfo, setGitInfo] = useState<{
     repo: boolean;
     branch?: string;
@@ -234,7 +288,13 @@ export default function App() {
       if (providerBusy) return;
       const key = providerKey.trim();
       if (preset.auth !== "none" && !key) {
+        setProviderKey("");
         setStatus({ kind: "error", text: "Paste an API key, then save." });
+        return;
+      }
+      if (key && apiKeyLooksLikeError(key)) {
+        setProviderKey("");
+        setStatus({ kind: "error", text: BAD_API_KEY_MESSAGE });
         return;
       }
       const qwen = preset.id.startsWith("qwencloud");
@@ -254,7 +314,7 @@ export default function App() {
         });
         await call("providers.set_default", { id: preset.id });
         setProviderDefault(preset.id);
-        setProviderKey("");
+        setKeyFault(null);
         setStatus({
           kind: "ok",
           text:
@@ -267,11 +327,44 @@ export default function App() {
       } catch (e) {
         report(e);
       } finally {
+        setProviderKey("");
         setProviderBusy(null);
       }
     },
     [providerBusy, providerKey, report],
   );
+
+  const clearQwenKey = useCallback(async () => {
+    if (providerBusy) return;
+    const names = new Set<string>(["provider-qwencloud"]);
+    for (const preset of presets) {
+      if (preset.id.startsWith("qwencloud") && preset.secret_name) {
+        names.add(preset.secret_name);
+      }
+    }
+    setProviderBusy("clear-qwen");
+    setProviderKey("");
+    setStatus({ kind: "busy", text: "Removing Qwen key from OS keystore…" });
+    try {
+      let deleted = false;
+      for (const name of names) {
+        const res = await call<{ deleted: boolean }>("secrets.delete", { name });
+        deleted = deleted || Boolean(res.deleted);
+      }
+      setKeyFault(null);
+      setStatus({
+        kind: "ok",
+        text: deleted
+          ? "Qwen key removed. Paste the Token Plan key and click Save Qwen."
+          : "No Qwen key was stored. Paste the Token Plan key and click Save Qwen.",
+      });
+    } catch (e) {
+      report(e);
+    } finally {
+      setProviderKey("");
+      setProviderBusy(null);
+    }
+  }, [presets, providerBusy, report]);
 
   const activeTab = tabs.find((t) => t.path === active) ?? null;
 
@@ -339,6 +432,22 @@ export default function App() {
         if (!cancelled) {
           setPresets(providers.builtins ?? []);
           setProviderDefault(providers.default ?? null);
+          const id = providers.default ?? "qwencloud";
+          try {
+            const key = await call<{ present?: boolean; usable?: boolean; fault?: string }>(
+              "providers.key_status",
+              { id },
+            );
+            if (!cancelled && key.present && key.usable === false) {
+              setKeyFault(key.fault ?? "error text");
+              setStatus({
+                kind: "error",
+                text: "Stored Qwen key looks like an error. Clear it, then paste the real key.",
+              });
+            }
+          } catch {
+            /* key status is optional on older cores */
+          }
         }
       } catch (e) {
         fail(e);
@@ -399,14 +508,12 @@ export default function App() {
             setChat((prev) => appendStatus(prev, "Stopped."));
           }
           if (ev.type === "context.compacted") {
-            const p = ev.payload as { dropped?: number };
-            setChat((prev) => [
-              ...prev,
-              {
-                role: "summary",
-                content: `Context compacted (${p.dropped ?? 0} earlier turns summarized).`,
-              },
-            ]);
+            const p = ev.payload as { dropped?: number; stage?: string; tool_bodies_dropped?: number };
+            const line =
+              p.stage === "tool_bodies"
+                ? `Context compacted (${p.tool_bodies_dropped ?? p.dropped ?? 0} old tool outputs dropped).`
+                : `Context compacted (${p.dropped ?? 0} earlier turns summarized).`;
+            setChat((prev) => appendStatus(prev, line));
           }
           if (ev.type === "diagnostics.updated") {
             const p = ev.payload as { count?: number };
@@ -903,7 +1010,7 @@ export default function App() {
           return [...prev, { path: file.path, content, hash: file.hash, dirty }];
         });
         setActive(file.path);
-        setStatus({ kind: "ok", text: `${file.path} · ${file.hash.slice(0, 15)}` });
+        setStatus({ kind: "ok", text: `Opened ${baseName(file.path)}` });
       } catch (e) {
         if (e instanceof CoreFault && e.code === "TOO_LARGE") {
           setTooLarge(entry.path);
@@ -1137,9 +1244,15 @@ export default function App() {
   const revertActiveFile = useCallback(async () => {
     if (!active) return;
     try {
-      const res = await call<{ restored: string[]; skipped: unknown[] }>("file.revert", {
-        path: active,
-      });
+      const dirty = tabsRef.current.find((t) => t.path === active)?.dirty ? [active] : [];
+      const res = await call<{ restored: string[]; skipped: { path?: string; reason?: string }[] }>(
+        "file.revert",
+        { path: active, dirty_paths: dirty },
+      );
+      if ((res.skipped ?? []).some((row) => row.reason === "dirty_user_edit")) {
+        setStatus({ kind: "ok", text: `Skipped ${active} (unsaved edits).` });
+        return;
+      }
       setStatus({
         kind: "ok",
         text: res.restored.length > 0 ? `Reverted ${active}` : `Skipped ${active}`,
@@ -1157,11 +1270,32 @@ export default function App() {
 
   const revertSessionFiles = useCallback(async () => {
     try {
-      const res = await call<{ restored: string[]; skipped: unknown[] }>("session.revert");
+      const dirty = tabsRef.current.filter((t) => t.dirty).map((t) => t.path);
+      const res = await call<{ restored: string[]; skipped: { path?: string; reason?: string }[] }>(
+        "session.revert",
+        { dirty_paths: dirty },
+      );
+      const skipped = res.skipped ?? [];
+      const names = skipped
+        .map((row) => row.path)
+        .filter((path): path is string => Boolean(path))
+        .join(", ");
       setStatus({
         kind: "ok",
-        text: `Reverted ${res.restored.length} file(s); skipped ${res.skipped.length}`,
+        text: skipped.length
+          ? `Reverted ${res.restored.length}. Skipped dirty edits: ${names}`
+          : `Reverted ${res.restored.length} file(s).`,
       });
+      for (const path of res.restored ?? []) {
+        const file = await call<ReadFile>("file.read", { path });
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.path === path && !t.dirty
+              ? { ...t, content: file.content, hash: file.hash, dirty: false }
+              : t,
+          ),
+        );
+      }
     } catch (e) {
       report(e);
     }
@@ -1543,30 +1677,49 @@ export default function App() {
                       const hunks = proposalHunks[p.id] ?? [];
                       const selected = reviewPick?.id === p.id;
                       return (
-                        <div key={p.id} className={`review-file${selected ? " active" : ""}`}>
-                          <button
-                            type="button"
-                            className="review-path"
-                            title={p.path}
-                            onClick={() => {
-                              const hunk =
-                                hunks.find((h) => selected && h.index === reviewPick?.hunk) ?? hunks[0];
-                              setReviewPick({ id: p.id, hunk: hunk?.index ?? 0 });
-                              jumpTo(p.path, hunk?.new_start || hunk?.old_start || 1);
-                            }}
-                          >
-                            {p.path}
-                          </button>
-                          <span className="muted">
-                            {hunks.length} hunk{hunks.length === 1 ? "" : "s"}
-                          </span>
-                          <span className="spacer" />
-                          <button type="button" onClick={() => void acceptProposal(p.id)}>
-                            Accept all
-                          </button>
-                          <button type="button" onClick={() => void rejectProposal(p.id)}>
-                            Reject all
-                          </button>
+                        <div key={p.id}>
+                          <div className={`review-file${selected ? " active" : ""}`}>
+                            <button
+                              type="button"
+                              className="review-path"
+                              title={p.path}
+                              onClick={() => {
+                                const hunk =
+                                  hunks.find((h) => selected && h.index === reviewPick?.hunk) ?? hunks[0];
+                                setReviewPick({ id: p.id, hunk: hunk?.index ?? 0 });
+                                jumpTo(p.path, hunk?.new_start || hunk?.old_start || 1);
+                              }}
+                            >
+                              {p.path}
+                            </button>
+                            <span className="muted">
+                              {hunks.length} hunk{hunks.length === 1 ? "" : "s"}
+                            </span>
+                            <span className="spacer" />
+                            <button type="button" onClick={() => void acceptProposal(p.id)}>
+                              Accept all
+                            </button>
+                            <button type="button" onClick={() => void rejectProposal(p.id)}>
+                              Reject all
+                            </button>
+                          </div>
+                          {selected && hunks.length > 0 && (
+                            <div className="hunk-nav">
+                              {hunks.map((h) => (
+                                <button
+                                  key={h.index}
+                                  type="button"
+                                  className={reviewPick?.hunk === h.index ? "primary" : "secondary"}
+                                  onClick={() => {
+                                    setReviewPick({ id: p.id, hunk: h.index });
+                                    jumpTo(p.path, h.new_start || h.old_start || 1);
+                                  }}
+                                >
+                                  Hunk {h.index}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -1856,13 +2009,24 @@ export default function App() {
                 <pre>{m.content}</pre>
                 {m.meta?.links && m.meta.links.length > 0 && (
                   <div className="msg-links">
-                    {m.meta.links.map((l, j) => (
-                      <span key={j} className="msg-link">
-                        {l.kind}
-                        {l.path ? `:${l.path}` : ""}
-                        {l.tool ? `:${l.tool}` : ""}
-                      </span>
-                    ))}
+                    {m.meta.links.map((l, j) =>
+                      l.kind === "cite" && l.path ? (
+                        <button
+                          type="button"
+                          key={j}
+                          className="linkish"
+                          onClick={() => jumpTo(l.path!, l.line ?? 1)}
+                        >
+                          {l.path}:{l.line ?? 1}
+                        </button>
+                      ) : (
+                        <span key={j} className="msg-link">
+                          {l.kind}
+                          {l.path ? `:${l.path}` : ""}
+                          {l.tool ? `:${l.tool}` : ""}
+                        </span>
+                      ),
+                    )}
                   </div>
                 )}
               </div>
@@ -1881,10 +2045,9 @@ export default function App() {
                   <div id={`approval-${a.id}-title`} className="approval-title">
                     {a.tool} · {a.risk}
                   </div>
+                  <div className="hunk-label">Exact command</div>
                   <pre id={`approval-${a.id}-body`} className="approval-body">
-                    {typeof a.payload?.command === "string"
-                      ? a.payload.command
-                      : JSON.stringify(a.payload, null, 2)}
+                    {approvalCommand(a)}
                   </pre>
                   <div className="approval-actions">
                     <button type="button" onClick={() => void resolveApproval(a.id, "allow")}>
@@ -1895,6 +2058,8 @@ export default function App() {
                     </button>
                     <button
                       type="button"
+                      className="secondary"
+                      autoFocus={i === 0}
                       ref={i === 0 ? denyRef : undefined}
                       onClick={() => void resolveApproval(a.id, "deny")}
                     >
@@ -1937,6 +2102,7 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    className="secondary"
                     disabled={!root || agentPhase === "paused"}
                     onClick={() => void pauseAgent()}
                   >
@@ -1962,7 +2128,11 @@ export default function App() {
               )}
             </div>
           </div>
-          <ProviderChrome configured={Boolean(providerDefault)} providerId={providerDefault}>
+          <ProviderChrome
+            configured={Boolean(providerDefault)}
+            providerId={providerDefault}
+            forceOpen={providerKeyAttention(status) || keyFault !== null}
+          >
             <input
               type="password"
               value={providerKey}
@@ -1970,6 +2140,8 @@ export default function App() {
               placeholder="Paste Qwen API key"
               aria-label="Qwen API key"
               autoComplete="off"
+              spellCheck={false}
+              disabled={providerBusy !== null}
             />
             <div className="provider-actions">
               {(presets.length > 0 ? presets : QWEN_FALLBACK)
@@ -1988,9 +2160,16 @@ export default function App() {
                   {providerBusy === preset.id ? "Saving…" : presetActionLabel(preset)}
                 </button>
               ))}
+              <button
+                type="button"
+                disabled={providerBusy !== null}
+                onClick={() => void clearQwenKey()}
+              >
+                {providerBusy === "clear-qwen" ? "Clearing…" : "Clear Qwen key"}
+              </button>
             </div>
             <p className="hint">
-              Save Qwen writes the key to the OS keystore (provider-qwencloud) and selects the Token Plan endpoint.
+              Save Qwen in this desktop window. It stores the key in the OS keystore and selects the Token Plan endpoint. A browser tab on the Vite server cannot save a key. If a previous save stored an error, click Clear Qwen key and paste the real key.
             </p>
           </ProviderChrome>
         </aside>

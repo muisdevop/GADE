@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 description = "OS abstraction layer. Every platform-specific call in GADE lives here."
 
+[features]
+# Enables set_raw_for_test so core tests can simulate a secret stored before validation.
+test-utils = []
+
 [dependencies]
 sha2.workspace = true
 portable-pty.workspace = true
