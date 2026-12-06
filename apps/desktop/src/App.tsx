@@ -16,8 +16,39 @@ import {
 import { disposeModel, type ViewState } from "./lib/editor";
 import type { KeymapMode } from "./lib/keymaps";
 import { VirtualList } from "./lib/virtualList";
+import {
+  bumpHeatmap,
+  heatmapDays,
+  loadTasks,
+  removeTask,
+  upsertTask,
+  type SavedTask,
+} from "./taskStore";
+import {
+  IconAttention,
+  IconAuto,
+  IconExt,
+  IconFiles,
+  IconHome,
+  IconMic,
+  IconPaperclip,
+  IconPlus,
+  IconReview,
+  IconSearch,
+  IconSend,
+  IconSettings,
+} from "./icons";
 
 const CodeEditor = lazy(() => import("./lib/editor"));
+
+type ShellArea =
+  | "home"
+  | "task"
+  | "search"
+  | "attention"
+  | "automations"
+  | "extensions"
+  | "settings";
 
 type Status = { kind: "idle" | "ok" | "error" | "busy"; text: string };
 
@@ -242,6 +273,11 @@ export default function App() {
   const [agentOpen, setAgentOpen] = useState(true);
   const [rightPane, setRightPane] = useState<"review" | "files" | "editor" | null>(null);
   const [forceHome, setForceHome] = useState(false);
+  const [shellArea, setShellArea] = useState<ShellArea>("home");
+  const [savedTasks, setSavedTasks] = useState<SavedTask[]>(() => loadTasks());
+  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+  const [heatCells, setHeatCells] = useState(() => heatmapDays());
+  const [taskSearch, setTaskSearch] = useState("");
   const [coreDown, setCoreDown] = useState(false);
   const [execTier, setExecTier] = useState("direct");
   const [worktrees, setWorktrees] = useState<{ path: string; branch?: string }[]>([]);
@@ -740,7 +776,24 @@ export default function App() {
     setChatInput("");
     setForceHome(false);
     setAgentOpen(true);
-    setChat((prev) => [...prev, { role: "user", content: text }]);
+    setShellArea("task");
+    const id = activeTaskId ?? `task-${Date.now()}`;
+    if (!activeTaskId) setActiveTaskId(id);
+    setChat((prev) => {
+      const next = [...prev, { role: "user", content: text }];
+      setSavedTasks(
+        upsertTask({
+          id,
+          title: text.slice(0, 72),
+          workspace: root,
+          updatedAt: Date.now(),
+          messages: next.map((m) => ({ role: m.role, content: m.content })),
+        }),
+      );
+      return next;
+    });
+    bumpHeatmap();
+    setHeatCells(heatmapDays());
     agentPhaseRef.current = "running";
     setAgentPhase("running");
     setStatus({ kind: "busy", text: "Agent running." });
@@ -801,7 +854,16 @@ export default function App() {
       }
       report(e);
     }
-  }, [agentSession, boundWorktree, chatInput, refreshApprovals, refreshProposals, report]);
+  }, [
+    activeTaskId,
+    agentSession,
+    boundWorktree,
+    chatInput,
+    refreshApprovals,
+    refreshProposals,
+    report,
+    root,
+  ]);
 
   const runTerminal = useCallback(async () => {
     const command = termInput.trim();
@@ -1431,77 +1493,180 @@ export default function App() {
           ? "Waiting"
           : "Idle";
   const managedWorktrees = worktrees.filter((row) => row.path.replace(/\\/g, "/").includes("/.gade/worktrees/"));
-  // Surface retained behind More / future panes (keep handlers live for core events).
-  void openNewWindow;
+  void providerKeyAttention;
   void lastSeq;
-  void setSearchQuery;
-  void searchHits;
   void searchOpen;
   void agentOpen;
   void blamePreview;
-  void gitInfo;
+  void keyFault;
+  void journal;
   void outline;
   void pickedSymbol;
   void setPickedSymbol;
   void refs;
   void setRefs;
-  void acceptHunk;
-  void rejectHunk;
-  void runSearch;
-  void addWorktree;
   void removeWorktree;
-  const shellHome = forceHome || chat.length === 0;
+  void revertJournalPath;
+  void pickedHunkPos;
+  const shellHome = shellArea === "home" || (forceHome && shellArea === "task" && chat.length === 0);
   const showReview = rightPane != null;
   const taskTitle =
     chat.find((m) => m.role === "user")?.content?.slice(0, 72) ||
     (root ? baseName(root) : "New task");
+  const attentionCount = approvals.length + proposals.filter((p) => p.status === "pending").length;
+  const filteredTasks = savedTasks.filter((t) => {
+    const q = taskSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      t.title.toLowerCase().includes(q) ||
+      (t.workspace ?? "").toLowerCase().includes(q) ||
+      t.messages.some((m) => m.content.toLowerCase().includes(q))
+    );
+  });
+  const tasksForWorkspace = (ws: string | null) =>
+    savedTasks.filter((t) => (ws ? t.workspace === ws : !t.workspace));
 
   const startNewTask = () => {
     setChat([]);
     setChatInput("");
     setForceHome(true);
+    setActiveTaskId(null);
     setApprovals([]);
     setAgentPhase("idle");
     agentPhaseRef.current = "idle";
+    setShellArea("home");
+    setRightPane(null);
     setStatus({ kind: "idle", text: "New task" });
   };
 
+  const openSavedTask = (task: SavedTask) => {
+    setActiveTaskId(task.id);
+    setChat(task.messages.map((m) => ({ role: m.role, content: m.content })));
+    setForceHome(false);
+    setShellArea("task");
+    setAgentOpen(true);
+    if (task.workspace && task.workspace !== root) {
+      void openWorkspace(task.workspace);
+    }
+  };
+
+  const modelOptions = (presets.length > 0 ? presets : QWEN_FALLBACK).slice().sort(
+    (a, b) => Number(!a.id.startsWith("qwencloud")) - Number(!b.id.startsWith("qwencloud")),
+  );
+
   const composer = (
-    <div className="composer-bar">
-      <textarea
-        value={chatInput}
-        onChange={(e) => setChatInput(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault();
-            void sendChat();
-          }
-        }}
-        placeholder={
-          providerDefault
-            ? "Describe the goal, constraints, and how to verify…"
-            : mode === "chat"
-              ? "search foo · read path — or save a Qwen key below"
-              : 'propose path · {"tool":"exec","command":"echo hi"}'
-        }
-        rows={shellHome ? 4 : 3}
-      />
+    <div className="composer-bar q-composer">
+      <div className="composer-input-row">
+        <button
+          type="button"
+          className="icon-btn"
+          title="Add context"
+          onClick={() => setRightPane("files")}
+        >
+          <IconPaperclip />
+        </button>
+        <textarea
+          value={chatInput}
+          onChange={(e) => setChatInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              void sendChat();
+            }
+          }}
+          placeholder="Everything starts from here… Describe the goal, scope, and how to verify."
+          rows={shellHome ? 3 : 3}
+        />
+        <button
+          type="button"
+          className="icon-btn"
+          title="Voice (browser speech)"
+          onClick={() => {
+            const SR = (window as unknown as { webkitSpeechRecognition?: new () => {
+              continuous: boolean;
+              interimResults: boolean;
+              onresult: ((ev: { results: { [i: number]: { [j: number]: { transcript: string } } } }) => void) | null;
+              onerror: (() => void) | null;
+              start: () => void;
+            } }).webkitSpeechRecognition;
+            if (!SR) {
+              setStatus({ kind: "error", text: "Speech recognition not available in this webview." });
+              return;
+            }
+            const rec = new SR();
+            rec.continuous = false;
+            rec.interimResults = false;
+            rec.onresult = (ev) => {
+              const said = ev.results[0]?.[0]?.transcript ?? "";
+              if (said) setChatInput((prev) => (prev ? `${prev} ${said}` : said));
+            };
+            rec.onerror = () => setStatus({ kind: "error", text: "Voice input failed." });
+            rec.start();
+            setStatus({ kind: "busy", text: "Listening…" });
+          }}
+        >
+          <IconMic />
+        </button>
+        {agentPhase === "running" || agentPhase === "paused" ? (
+          <button type="button" className="primary stop send-fab" disabled={!root} onClick={() => void stopAgent()}>
+            Stop
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="primary send-fab"
+            onClick={() => void sendChat()}
+            disabled={agentPhase === "waiting"}
+            title="Send"
+          >
+            <IconSend />
+          </button>
+        )}
+      </div>
       <div className="composer-meta">
         <select
           aria-label="Access mode"
           value={mode}
           onChange={(e) => void changeMode(e.target.value as AutonomyMode)}
         >
-          <option value="chat">Chat</option>
+          <option value="chat">Chat only</option>
           <option value="review">Ask every time</option>
           <option value="semi">Auto approve</option>
           <option value="full">Full access</option>
         </select>
-        <span className="composer-chip">{providerDefault ?? "No model"}</span>
-        <span className="composer-chip">{root ? baseName(root) : "No workspace"}</span>
+        <select
+          aria-label="Model"
+          value={providerDefault ?? ""}
+          onChange={(e) => {
+            const id = e.target.value;
+            if (!id) {
+              setShellArea("settings");
+              return;
+            }
+            void (async () => {
+              try {
+                await call("providers.set_default", { id });
+                setProviderDefault(id);
+                setStatus({ kind: "ok", text: `Model · ${id}` });
+              } catch (err) {
+                report(err);
+              }
+            })();
+          }}
+        >
+          <option value="">Configure model…</option>
+          {modelOptions.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.label} · {p.default_model}
+            </option>
+          ))}
+        </select>
+        <button type="button" className="composer-chip" onClick={() => void openFolder()}>
+          {root ? baseName(root) : "Select workspace"}
+        </button>
         <select
           className="composer-chip"
-          aria-label="Agent worktree"
+          aria-label="Execution location"
           value={boundWorktree}
           onChange={(e) => void bindWorktree(e.target.value)}
           disabled={!root}
@@ -1509,113 +1674,83 @@ export default function App() {
           <option value="">Local</option>
           {managedWorktrees.map((row) => (
             <option key={row.path} value={row.path}>
-              {row.branch || baseName(row.path)}
+              Worktree · {row.branch || baseName(row.path)}
             </option>
           ))}
         </select>
-        <div className="composer-actions">
-          {agentPhase === "running" || agentPhase === "paused" ? (
-            <>
-              <button type="button" className="primary stop" disabled={!root} onClick={() => void stopAgent()}>
-                Stop
-              </button>
-              <button
-                type="button"
-                className="secondary"
-                disabled={!root || agentPhase === "paused"}
-                onClick={() => void pauseAgent()}
-              >
-                Pause
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                className="primary"
-                onClick={() => void sendChat()}
-                disabled={(!root && mode !== "chat") || agentPhase === "waiting"}
-              >
-                Send
-              </button>
-              {agentPhase === "waiting" && (
-                <button type="button" disabled={!root} onClick={() => void stopAgent()}>
-                  Stop
-                </button>
-              )}
-            </>
-          )}
-        </div>
+        <span className="composer-chip muted-chip">This computer</span>
+        {agentPhase === "paused" && (
+          <button type="button" className="secondary" onClick={() => void pauseAgent()} disabled>
+            Paused
+          </button>
+        )}
+        {agentPhase === "running" && (
+          <button type="button" className="secondary" disabled={!root} onClick={() => void pauseAgent()}>
+            Pause
+          </button>
+        )}
       </div>
-      <ProviderChrome
-        configured={Boolean(providerDefault)}
-        providerId={providerDefault}
-        forceOpen={providerKeyAttention(status) || keyFault !== null}
-      >
-        <input
-          type="password"
-          value={providerKey}
-          onChange={(e) => setProviderKey(e.target.value)}
-          placeholder="Token Plan key (sk-sp-…)"
-          aria-label="Qwen API key"
-          autoComplete="off"
-          spellCheck={false}
-          disabled={providerBusy !== null}
-        />
-        <div className="provider-actions">
-          {(presets.length > 0 ? presets : QWEN_FALLBACK)
-            .slice()
-            .sort(
-              (a, b) =>
-                Number(!a.id.startsWith("qwencloud")) - Number(!b.id.startsWith("qwencloud")),
-            )
-            .map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                disabled={providerBusy !== null}
-                onClick={() => void saveProvider(preset)}
-              >
-                {providerBusy === preset.id ? "Saving…" : presetActionLabel(preset)}
-              </button>
-            ))}
-          <button type="button" disabled={providerBusy !== null} onClick={() => void clearQwenKey()}>
-            {providerBusy === "clear-qwen" ? "Clearing…" : "Clear Qwen key"}
-          </button>
-          <button type="button" onClick={() => void openFolder()}>
-            Open workspace
-          </button>
-        </div>
-      </ProviderChrome>
     </div>
   );
 
   return (
-    <div
-      className={`app${shellHome ? " home-mode" : ""}${showReview ? " with-review" : ""}`}
-    >
-      <nav className="rail" aria-label="GADE">
+    <div className={`app with-nav${showReview ? " with-review" : ""}`}>
+      <nav className="rail" aria-label="GADE dock">
         <button
           type="button"
-          className={`rail-btn${shellHome ? " active" : ""}`}
+          className={`rail-btn${shellArea === "home" ? " active" : ""}`}
           title="Home"
           onClick={() => {
+            setShellArea("home");
             setForceHome(true);
-            setRightPane(null);
           }}
         >
-          H
+          <IconHome />
         </button>
         <button type="button" className="rail-btn" title="New task" onClick={startNewTask}>
-          +
+          <IconPlus />
         </button>
+        <button
+          type="button"
+          className={`rail-btn${shellArea === "search" ? " active" : ""}`}
+          title="Search"
+          onClick={() => setShellArea("search")}
+        >
+          <IconSearch />
+        </button>
+        <button
+          type="button"
+          className={`rail-btn${shellArea === "attention" ? " active" : ""}`}
+          title="My Attention"
+          onClick={() => setShellArea("attention")}
+        >
+          <IconAttention />
+          {attentionCount > 0 ? <span className="rail-badge">{attentionCount}</span> : null}
+        </button>
+        <button
+          type="button"
+          className={`rail-btn${shellArea === "automations" ? " active" : ""}`}
+          title="Automations"
+          onClick={() => setShellArea("automations")}
+        >
+          <IconAuto />
+        </button>
+        <button
+          type="button"
+          className={`rail-btn${shellArea === "extensions" ? " active" : ""}`}
+          title="Extensions"
+          onClick={() => setShellArea("extensions")}
+        >
+          <IconExt />
+        </button>
+        <div className="rail-spacer" />
         <button
           type="button"
           className={`rail-btn${rightPane === "files" ? " active" : ""}`}
           title="Files"
           onClick={() => setRightPane((p) => (p === "files" ? null : "files"))}
         >
-          F
+          <IconFiles />
         </button>
         <button
           type="button"
@@ -1623,115 +1758,338 @@ export default function App() {
           title="Review"
           onClick={() => setRightPane((p) => (p === "review" ? null : "review"))}
         >
-          R
+          <IconReview />
         </button>
         <button
           type="button"
-          className={`rail-btn${rightPane === "editor" ? " active" : ""}`}
-          title="Editor"
-          onClick={() => setRightPane((p) => (p === "editor" ? null : "editor"))}
+          className={`rail-btn${shellArea === "settings" ? " active" : ""}`}
+          title="Settings"
+          onClick={() => setShellArea("settings")}
         >
-          E
-        </button>
-        <div className="rail-spacer" />
-        <button
-          type="button"
-          className="rail-btn"
-          title="Open workspace"
-          onClick={() => void openFolder()}
-        >
-          O
+          <IconSettings />
         </button>
       </nav>
 
-      {!shellHome && (
-        <aside className="nav">
-          <div className="nav-head">
-            <button type="button" className="primary new-task" onClick={startNewTask}>
-              New task
-            </button>
-            <button type="button" onClick={() => void openFolder()}>
-              Open workspace
-            </button>
-          </div>
-          <div className="nav-section">Workspace</div>
-          <div className="nav-list">
-            {root ? (
-              <button type="button" className="nav-item active">
+      <aside className="nav">
+        <div className="nav-head">
+          <button type="button" className="primary new-task" onClick={startNewTask}>
+            + New task
+          </button>
+          <button type="button" className="nav-search-btn" onClick={() => setShellArea("search")}>
+            Search
+          </button>
+        </div>
+        <div className="device-row">
+          <button type="button" className="device-chip active" title="This computer">
+            This computer
+          </button>
+          <button type="button" className="device-chip" disabled title="Cloud — not wired yet">
+            Cloud
+          </button>
+        </div>
+        <div className="nav-section">Local workspaces</div>
+        <div className="nav-list">
+          {root ? (
+            <div className="ws-block">
+              <button type="button" className="nav-item active" onClick={() => setRightPane("files")}>
                 {baseName(root)}
                 <span className="meta">{boundWorktree ? `worktree · ${baseName(boundWorktree)}` : "Local"}</span>
               </button>
-            ) : (
-              <div className="empty">Open a folder to bind a workspace.</div>
-            )}
-            {recent
-              .filter((p) => p !== root)
-              .slice(0, 6)
-              .map((p) => (
-                <button key={p} type="button" className="nav-item" onClick={() => void openWorkspace(p)}>
+              {tasksForWorkspace(root).slice(0, 8).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`nav-item task-item${activeTaskId === t.id ? " active" : ""}`}
+                  onClick={() => openSavedTask(t)}
+                >
+                  {t.title}
+                  <span className="meta">{new Date(t.updatedAt).toLocaleString()}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="empty">
+              No workspace.{" "}
+              <button type="button" className="linkish" onClick={() => void openFolder()}>
+                Open folder
+              </button>
+            </div>
+          )}
+          {recent
+            .filter((p) => p !== root)
+            .slice(0, 5)
+            .map((p) => (
+              <div key={p} className="ws-block">
+                <button type="button" className="nav-item" onClick={() => void openWorkspace(p)}>
                   {baseName(p)}
                   <span className="meta">{p}</span>
                 </button>
-              ))}
-          </div>
-          <div className="nav-section">Tasks</div>
-          <div className="nav-list">
-            {chat.length === 0 ? (
-              <div className="empty">No active task</div>
-            ) : (
-              <button
-                type="button"
-                className="nav-item active"
-                onClick={() => {
-                  setForceHome(false);
-                  setAgentOpen(true);
-                }}
-              >
-                {taskTitle}
-                <span className="meta">{phaseLabel}</span>
-              </button>
-            )}
-          </div>
-        </aside>
-      )}
+                {tasksForWorkspace(p).slice(0, 3).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className="nav-item task-item"
+                    onClick={() => openSavedTask(t)}
+                  >
+                    {t.title}
+                  </button>
+                ))}
+              </div>
+            ))}
+        </div>
+        <div className="nav-foot">
+          <button type="button" className="linkish" onClick={() => setShellArea("automations")}>
+            Automations
+          </button>
+        </div>
+      </aside>
 
       <main className="stage">
-        {shellHome ? (
-          <div className="home">
-            <div className="home-mark">GADE</div>
-            <h1 className="home-title">What should we build?</h1>
-            <p className="home-sub">
-              Talk to the agent first. Files and diffs open on the side when you need them.
-            </p>
-            <div className="home-composer">{composer}</div>
-            {recent.length > 0 && (
-              <div className="home-recents">
-                {recent.slice(0, 5).map((p) => (
-                  <button key={p} type="button" className="linkish" onClick={() => void openWorkspace(p)}>
-                    {baseName(p)}
+        {shellArea === "search" && (
+          <div className="area-pane">
+            <h1 className="area-title">Search</h1>
+            <input
+              className="area-search"
+              value={taskSearch}
+              onChange={(e) => setTaskSearch(e.target.value)}
+              placeholder="Search task titles and messages"
+              autoFocus
+            />
+            <div className="nav-list">
+              {filteredTasks.length === 0 ? (
+                <div className="empty">No matching tasks</div>
+              ) : (
+                filteredTasks.map((t) => (
+                  <button key={t.id} type="button" className="nav-item" onClick={() => openSavedTask(t)}>
+                    {t.title}
+                    <span className="meta">
+                      {t.workspace ? baseName(t.workspace) : "no workspace"} ·{" "}
+                      {new Date(t.updatedAt).toLocaleString()}
+                    </span>
                   </button>
+                ))
+              )}
+            </div>
+            <div className="area-split">
+              <h2 className="area-sub">Codebase search</h2>
+              <div className="search-bar">
+                <input
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="FTS query"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void runSearch();
+                  }}
+                />
+                <button type="button" onClick={() => void runSearch()} disabled={!root}>
+                  Search files
+                </button>
+              </div>
+              {searchHits.map((h, i) => (
+                <button
+                  key={`${h.path}:${h.line}:${i}`}
+                  type="button"
+                  className="search-hit"
+                  onClick={() => {
+                    jumpTo(h.path, h.line, h.column);
+                    setRightPane("editor");
+                  }}
+                >
+                  <span className="hit-path">
+                    {h.path}:{h.line}
+                  </span>
+                  <span className="hit-preview">{h.preview}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {shellArea === "attention" && (
+          <div className="area-pane">
+            <h1 className="area-title">My Attention</h1>
+            <p className="home-sub">Approvals, pending reviews, and waiting agent turns.</p>
+            {approvals.length === 0 && proposals.length === 0 && agentPhase !== "waiting" ? (
+              <div className="empty-state">
+                <span className="empty-title">Inbox clear</span>
+                <p>Nothing needs you right now.</p>
+              </div>
+            ) : (
+              <div className="attention-list">
+                {approvals.map((a) => (
+                  <div key={a.id} className="change-card">
+                    <div className="approval-title">
+                      Approval · {a.tool} · {a.risk}
+                    </div>
+                    <pre className="approval-body">{approvalCommand(a)}</pre>
+                    <div className="approval-actions">
+                      <button type="button" onClick={() => void resolveApproval(a.id, "allow")}>
+                        Allow once
+                      </button>
+                      <button type="button" onClick={() => void resolveApproval(a.id, "allow_turn")}>
+                        Allow for turn
+                      </button>
+                      <button type="button" className="secondary" onClick={() => void resolveApproval(a.id, "deny")}>
+                        Deny
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                {proposals.map((p) => (
+                  <div key={p.id} className="change-card">
+                    <div>Review · {p.path}</div>
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() => {
+                        setReviewPick({ id: p.id, hunk: 0 });
+                        setRightPane("review");
+                        setShellArea("task");
+                      }}
+                    >
+                      Open review
+                    </button>
+                  </div>
                 ))}
               </div>
             )}
           </div>
-        ) : (
+        )}
+
+        {shellArea === "automations" && (
+          <div className="area-pane">
+            <h1 className="area-title">Automations</h1>
+            <p className="home-sub">Schedule agent runs. Wired as a surface — no scheduler backend yet.</p>
+            <div className="empty-state">
+              <span className="empty-title">No automations</span>
+              <p>Create schedules here once core exposes timers.</p>
+            </div>
+          </div>
+        )}
+
+        {shellArea === "extensions" && (
+          <div className="area-pane">
+            <h1 className="area-title">Extensions</h1>
+            <div className="ext-grid">
+              <div className="change-card">
+                <strong>Skills</strong>
+                <p className="muted">Reusable agent instructions</p>
+              </div>
+              <div className="change-card">
+                <strong>Plugins</strong>
+                <p className="muted">UI and tool packs</p>
+              </div>
+              <div className="change-card">
+                <strong>Connectors</strong>
+                <p className="muted">MCP / external tools</p>
+              </div>
+              <div className="change-card">
+                <strong>Repo Wiki</strong>
+                <p className="muted">Project knowledge — coming</p>
+              </div>
+              <div className="change-card">
+                <strong>Knowledge base</strong>
+                <p className="muted">Requirements & designs — coming</p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {shellArea === "settings" && (
+          <div className="area-pane">
+            <h1 className="area-title">Settings</h1>
+            <ProviderChrome configured={false} providerId={providerDefault} forceOpen>
+              <input
+                type="password"
+                value={providerKey}
+                onChange={(e) => setProviderKey(e.target.value)}
+                placeholder="Token Plan key (sk-sp-…)"
+                aria-label="Qwen API key"
+                autoComplete="off"
+                spellCheck={false}
+                disabled={providerBusy !== null}
+              />
+              <div className="provider-actions">
+                {modelOptions.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    disabled={providerBusy !== null}
+                    onClick={() => void saveProvider(preset)}
+                  >
+                    {providerBusy === preset.id ? "Saving…" : presetActionLabel(preset)}
+                  </button>
+                ))}
+                <button type="button" disabled={providerBusy !== null} onClick={() => void clearQwenKey()}>
+                  {providerBusy === "clear-qwen" ? "Clearing…" : "Clear Qwen key"}
+                </button>
+              </div>
+              <p className="hint">
+                Keys live in the OS keystore via the GADE desktop window (not the Vite browser tab).
+              </p>
+            </ProviderChrome>
+            <div className="settings-block">
+              <label className="more-field">
+                Keymap{" "}
+                <select value={keymap} onChange={(e) => void setKeymapMode(e.target.value as KeymapMode)}>
+                  <option value="default">Default</option>
+                  <option value="vim">Vim</option>
+                  <option value="emacs">Emacs</option>
+                </select>
+              </label>
+              <label className="minimap-tog">
+                <input type="checkbox" checked={minimap} onChange={(e) => setMinimap(e.target.checked)} /> Minimap
+              </label>
+              <button type="button" onClick={() => void openNewWindow()}>
+                New window
+              </button>
+            </div>
+          </div>
+        )}
+
+        {(shellArea === "home" || shellArea === "task") && shellHome && (
+          <div className="home">
+            <div className="home-mark">GADE</div>
+            <h1 className="home-title">Beyond coding</h1>
+            <p className="home-sub">What should we build?</p>
+            <div className="home-composer">{composer}</div>
+            <div className="heatmap-wrap">
+              <div className="heatmap-label">Sessions</div>
+              <div className="heatmap" aria-label="Activity heatmap">
+                {heatCells.map((c) => (
+                  <span
+                    key={c.date}
+                    className={`heat-cell heat-${Math.min(4, c.count)}`}
+                    title={`${c.date}: ${c.count}`}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {(shellArea === "home" || shellArea === "task") && !shellHome && (
           <div className="task">
             <div className="task-head">
               <span className="task-title">{taskTitle}</span>
               <span className={`phase phase-${agentPhase}`}>{phaseLabel}</span>
               <span className="top-spacer" />
+              <button
+                type="button"
+                className="linkish"
+                onClick={() => {
+                  if (activeTaskId) setSavedTasks(removeTask(activeTaskId));
+                  startNewTask();
+                }}
+              >
+                Archive
+              </button>
               <span className="top-context">
                 {root ? baseName(root) : "No workspace"}
                 {boundWorktree ? ` · ${baseName(boundWorktree)}` : " · Local"}
               </span>
             </div>
             <div className="transcript">
-              {chat.length === 0 && (
-                <div className="empty-state">
-                  <span className="empty-title">No turn yet</span>
-                  <p>Describe the outcome. Stop is primary while a turn is running.</p>
-                </div>
-              )}
               {chat.map((m, i) => (
                 <div key={i} className={`bubble bubble-${m.role}`}>
                   <div className="bubble-role">{m.role}</div>
@@ -1744,7 +2102,10 @@ export default function App() {
                             type="button"
                             key={j}
                             className="linkish"
-                            onClick={() => jumpTo(l.path!, l.line ?? 1)}
+                            onClick={() => {
+                              jumpTo(l.path!, l.line ?? 1);
+                              setRightPane("editor");
+                            }}
                           >
                             {l.path}:{l.line ?? 1}
                           </button>
@@ -1752,7 +2113,6 @@ export default function App() {
                           <span key={j} className="msg-link">
                             {l.kind}
                             {l.path ? `:${l.path}` : ""}
-                            {l.tool ? `:${l.tool}` : ""}
                           </span>
                         ),
                       )}
@@ -1762,10 +2122,8 @@ export default function App() {
               ))}
               {proposals.length > 0 && (
                 <div className="change-card">
-                  <div>
-                    Edited {proposals.length} file{proposals.length === 1 ? "" : "s"}
-                  </div>
-                  {proposals.slice(0, 6).map((p) => (
+                  <div>Edited {proposals.length} file{proposals.length === 1 ? "" : "s"}</div>
+                  {proposals.slice(0, 8).map((p) => (
                     <button
                       key={p.id}
                       type="button"
@@ -1773,15 +2131,16 @@ export default function App() {
                       onClick={() => {
                         setReviewPick({ id: p.id, hunk: 0 });
                         setRightPane("review");
-                        jumpTo(p.path, 1);
                       }}
                     >
                       {p.path}
                     </button>
                   ))}
-                  <button type="button" className="primary" onClick={() => setRightPane("review")}>
-                    Review
-                  </button>
+                  <div className="approval-actions">
+                    <button type="button" className="primary" onClick={() => setRightPane("review")}>
+                      Review
+                    </button>
+                  </div>
                 </div>
               )}
               {approvals.length > 0 && (
@@ -1797,7 +2156,6 @@ export default function App() {
                       <div id={`approval-${a.id}-title`} className="approval-title">
                         {a.tool} · {a.risk}
                       </div>
-                      <div className="hunk-label">Exact command</div>
                       <pre id={`approval-${a.id}-body`} className="approval-body">
                         {approvalCommand(a)}
                       </pre>
@@ -1836,14 +2194,14 @@ export default function App() {
               className={rightPane === "review" ? "active" : ""}
               onClick={() => setRightPane("review")}
             >
-              Review {proposals.length ? `(${proposals.length})` : ""}
+              Review{proposals.length ? ` (${proposals.length})` : ""}
             </button>
             <button
               type="button"
               className={rightPane === "files" ? "active" : ""}
               onClick={() => setRightPane("files")}
             >
-              Files
+              Workspace files
             </button>
             <button
               type="button"
@@ -1853,6 +2211,26 @@ export default function App() {
               Editor
             </button>
             <span className="top-spacer" />
+            {rightPane === "review" && gitInfo?.repo && (
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  void (async () => {
+                    const message = window.prompt("Commit message");
+                    if (!message?.trim()) return;
+                    try {
+                      await call("git.commit", { message: message.trim() });
+                      setStatus({ kind: "ok", text: "Committed" });
+                    } catch (e) {
+                      report(e);
+                    }
+                  })();
+                }}
+              >
+                Commit or push
+              </button>
+            )}
             <button type="button" aria-label="Close panel" onClick={() => setRightPane(null)}>
               ×
             </button>
@@ -1863,12 +2241,25 @@ export default function App() {
                 <div className="sidebar-head">
                   <button onClick={() => void openFolder()}>Open</button>
                   <button onClick={() => void createFolder()}>New</button>
+                  <button
+                    type="button"
+                    disabled={!root || !wtName.trim()}
+                    onClick={() => void addWorktree()}
+                  >
+                    Worktree
+                  </button>
+                  <input
+                    className="wt-name"
+                    value={wtName}
+                    onChange={(e) => setWtName(e.target.value)}
+                    placeholder="name"
+                    aria-label="Worktree name"
+                  />
                 </div>
                 <div className="tree" ref={treeRef}>
                   {root === null ? (
                     <div className="empty-state">
                       <span className="empty-title">Open a workspace</span>
-                      <p>Ctrl+O picks a folder.</p>
                     </div>
                   ) : (
                     <VirtualList
@@ -1948,7 +2339,6 @@ export default function App() {
                   ) : (
                     <div className="placeholder">
                       <p>No file open</p>
-                      <p className="muted">Open from Files or a Review path.</p>
                     </div>
                   )}
                 </div>
@@ -1959,91 +2349,66 @@ export default function App() {
                 {proposals.length === 0 ? (
                   <div className="empty-state">
                     <span className="empty-title">Review is clear</span>
-                    <p>Proposals land here with real hunks.</p>
+                    <p>Diffs land here after the agent edits files.</p>
                   </div>
                 ) : (
-                  <>
-                    {proposals.map((p) => {
-                      const hunks = proposalHunks[p.id] ?? [];
-                      const selected = reviewPick?.id === p.id;
-                      return (
-                        <div key={p.id}>
-                          <div className={`review-file${selected ? " active" : ""}`}>
-                            <button
-                              type="button"
-                              className="review-path"
-                              title={p.path}
-                              onClick={() => {
-                                const hunk =
-                                  hunks.find((h) => selected && h.index === reviewPick?.hunk) ?? hunks[0];
-                                setReviewPick({ id: p.id, hunk: hunk?.index ?? 0 });
-                                jumpTo(p.path, hunk?.new_start || hunk?.old_start || 1);
-                                setRightPane("editor");
-                              }}
-                            >
-                              {p.path}
-                            </button>
-                            <span className="muted">
-                              {hunks.length} hunk{hunks.length === 1 ? "" : "s"}
-                            </span>
-                            <span className="spacer" />
-                            <button type="button" onClick={() => void acceptProposal(p.id)}>
-                              Accept
-                            </button>
-                            <button type="button" className="secondary" onClick={() => void rejectProposal(p.id)}>
-                              Reject
-                            </button>
-                          </div>
-                          {selected && pickedHunk && (
-                            <div>
-                              <div className="hunk-nav">
-                                <button
-                                  type="button"
-                                  disabled={pickedHunkPos <= 0}
-                                  onClick={() =>
-                                    setReviewPick({
-                                      id: p.id,
-                                      hunk: pickedHunks[pickedHunkPos - 1]?.index ?? 0,
-                                    })
-                                  }
-                                >
-                                  Prev
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={pickedHunkPos < 0 || pickedHunkPos >= pickedHunks.length - 1}
-                                  onClick={() =>
-                                    setReviewPick({
-                                      id: p.id,
-                                      hunk: pickedHunks[pickedHunkPos + 1]?.index ?? 0,
-                                    })
-                                  }
-                                >
-                                  Next
-                                </button>
-                              </div>
-                              <div className="hunk-label">Removed</div>
-                              <pre className="hunk-lines">
-                                {hunkLines(pickedHunk.old_text).map((line, idx) => (
-                                  <div key={`d-${idx}`} className="line-del">
-                                    -{line}
-                                  </div>
-                                ))}
-                              </pre>
-                              <div className="hunk-label">Added</div>
-                              <pre className="hunk-lines">
-                                {hunkLines(pickedHunk.new_text).map((line, idx) => (
-                                  <div key={`a-${idx}`} className="line-add">
-                                    +{line}
-                                  </div>
-                                ))}
-                              </pre>
-                            </div>
-                          )}
+                  proposals.map((p) => {
+                    const hunks = proposalHunks[p.id] ?? [];
+                    const selected = reviewPick?.id === p.id;
+                    return (
+                      <div key={p.id}>
+                        <div className={`review-file${selected ? " active" : ""}`}>
+                          <button
+                            type="button"
+                            className="review-path"
+                            onClick={() => {
+                              const hunk = hunks[0];
+                              setReviewPick({ id: p.id, hunk: hunk?.index ?? 0 });
+                              jumpTo(p.path, hunk?.new_start || hunk?.old_start || 1);
+                              setRightPane("editor");
+                            }}
+                          >
+                            {p.path}
+                          </button>
+                          <span className="spacer" />
+                          <button type="button" onClick={() => void acceptProposal(p.id)}>
+                            Accept
+                          </button>
+                          <button type="button" className="secondary" onClick={() => void rejectProposal(p.id)}>
+                            Reject
+                          </button>
                         </div>
-                      );
-                    })}
-                  </>
+                        {selected && pickedHunk && (
+                          <>
+                            <div className="hunk-label">Removed</div>
+                            <pre className="hunk-lines">
+                              {hunkLines(pickedHunk.old_text).map((line, idx) => (
+                                <div key={`d-${idx}`} className="line-del">
+                                  -{line}
+                                </div>
+                              ))}
+                            </pre>
+                            <div className="hunk-label">Added</div>
+                            <pre className="hunk-lines">
+                              {hunkLines(pickedHunk.new_text).map((line, idx) => (
+                                <div key={`a-${idx}`} className="line-add">
+                                  +{line}
+                                </div>
+                              ))}
+                            </pre>
+                            <div className="hunk-nav">
+                              <button type="button" onClick={() => void acceptHunk(p.id, pickedHunk.index)}>
+                                Accept hunk
+                              </button>
+                              <button type="button" onClick={() => void rejectHunk(p.id, pickedHunk.index)}>
+                                Reject hunk
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })
                 )}
               </div>
             )}
@@ -2058,11 +2423,17 @@ export default function App() {
         <span className="status-meta">
           <span className="status-counts">
             <span>Review {proposals.length}</span>
+            <span>Attention {attentionCount}</span>
             <span>Problems {problems.length}</span>
           </span>
+          <button type="button" className="linkish" onClick={() => toggleDock("terminal")}>
+            Terminal
+          </button>
+          <button type="button" className="linkish" onClick={() => toggleDock("git")}>
+            Git
+          </button>
           <span className="muted">
             {root ? baseName(root) : "no workspace"}
-            {activeTab?.dirty ? " · unsaved" : ""}
             {` · tier ${execTier}`}
           </span>
           <details
@@ -2073,37 +2444,9 @@ export default function App() {
           >
             <summary>More</summary>
             <div className="status-more-body">
-              <label className="more-field">
-                Keymap{" "}
-                <select value={keymap} onChange={(e) => void setKeymapMode(e.target.value as KeymapMode)}>
-                  <option value="default">Default</option>
-                  <option value="vim">Vim</option>
-                  <option value="emacs">Emacs</option>
-                </select>
-              </label>
-              <label className="minimap-tog">
-                <input type="checkbox" checked={minimap} onChange={(e) => setMinimap(e.target.checked)} /> Minimap
-              </label>
-              <div className="more-actions">
-                <button type="button" disabled={!root || !active} onClick={() => void revertActiveFile()}>
-                  Revert file
-                </button>
-                <button type="button" disabled={!root} onClick={() => void revertSessionFiles()}>
-                  Revert session
-                </button>
-                <button type="button" onClick={() => toggleDock("terminal")}>
-                  Terminal
-                </button>
-                <button type="button" onClick={() => toggleDock("git")}>
-                  Git
-                </button>
-                <button type="button" onClick={() => toggleDock("problems")}>
-                  Problems
-                </button>
-              </div>
               {dock === "terminal" && (
                 <div className="term-panel">
-                  <pre className="term-out">{termOut || "Direct tier. Commands time out and the output is capped."}</pre>
+                  <pre className="term-out">{termOut || "Terminal · Direct · ConPTY"}</pre>
                   <div className="term-input">
                     <input
                       value={termInput}
@@ -2114,50 +2457,37 @@ export default function App() {
                           void runTerminal();
                         }
                       }}
-                      placeholder={mode === "chat" ? "Switch out of Chat to run commands" : "echo hello"}
-                      disabled={!root || mode === "chat"}
+                      placeholder="echo hello"
+                      disabled={!root}
                     />
-                    <button type="button" onClick={() => void runTerminal()} disabled={!root || mode === "chat"}>
+                    <button type="button" onClick={() => void runTerminal()} disabled={!root}>
                       Run
                     </button>
                   </div>
                 </div>
               )}
-              {dock === "problems" && (
-                <div className="problems-panel">
-                  {problems.length === 0 ? (
-                    <div className="muted">No problems</div>
-                  ) : (
-                    problems.map((p, i) => (
-                      <button
-                        type="button"
-                        key={`${p.path}:${p.line}:${p.col}:${i}`}
-                        className={`problem-row ${p.kind}`}
-                        onClick={() => jumpTo(p.path, p.line, p.col)}
-                      >
-                        <code>{p.kind}</code> {p.path}:{p.line}:{p.col} {p.message}
-                      </button>
-                    ))
-                  )}
+              {dock === "git" && gitInfo?.repo && (
+                <div className="git-panel">
+                  <div className="muted">
+                    {gitInfo.branch} · {(gitInfo.files ?? []).length} change(s)
+                  </div>
+                  {(gitInfo.files ?? []).slice(0, 20).map((f) => (
+                    <div key={f.path} className="git-row">
+                      <code>{f.xy}</code> {f.path}
+                    </div>
+                  ))}
                 </div>
               )}
-              <div>
-                <div className="provider-head">Session changes · {journal.length}</div>
-                {journal.length === 0 ? (
-                  <div className="muted">No journaled writes this session.</div>
-                ) : (
-                  journal.map((entry) => (
-                    <div key={entry.id} className="git-row">
-                      <code>{entry.actor}</code> {entry.path}{" "}
-                      <button type="button" className="linkish" onClick={() => void revertJournalPath(entry.path)}>
-                        revert
-                      </button>
-                    </div>
-                  ))
-                )}
+              <div className="more-actions">
+                <button type="button" disabled={!root || !active} onClick={() => void revertActiveFile()}>
+                  Revert file
+                </button>
+                <button type="button" disabled={!root} onClick={() => void revertSessionFiles()}>
+                  Revert session
+                </button>
               </div>
-              <div className="event-log" aria-label="Recent events">
-                {events.slice(-12).map((ev) => (
+              <div className="event-log">
+                {events.slice(-8).map((ev) => (
                   <div key={ev.seq} className="event-row">
                     #{ev.seq} {ev.type}
                   </div>
@@ -2201,15 +2531,11 @@ export default function App() {
               Take disk
             </button>
           </div>
-          <div className="conflict-panes">
-            <pre>{conflict.mine}</pre>
-            <pre>{conflict.disk}</pre>
-          </div>
         </div>
       )}
       {coreDown && (
         <div className="resume-banner">
-          <span>Core process ended. Window survived — resume to restore the session.</span>
+          <span>Core process ended.</span>
           <button type="button" onClick={() => void resumeAfterCoreDeath()}>
             Resume
           </button>
