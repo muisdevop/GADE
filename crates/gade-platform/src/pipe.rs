@@ -11,8 +11,8 @@ mod win {
     use std::ptr;
     use std::sync::atomic::{AtomicBool, Ordering};
     use windows_sys::Win32::Foundation::{
-        CloseHandle, LocalFree, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, FALSE, HANDLE,
-        INVALID_HANDLE_VALUE,
+        CloseHandle, LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
+        ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, FALSE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -23,13 +23,17 @@ mod win {
         TOKEN_USER,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+        CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED,
+        OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
     };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
         PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject, INFINITE,
+    };
+    use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 
     fn wide(s: &str) -> Vec<u16> {
         OsStr::new(s)
@@ -136,7 +140,7 @@ mod win {
             let handle = unsafe {
                 CreateNamedPipeW(
                     wide_name.as_ptr(),
-                    PIPE_ACCESS_DUPLEX,
+                    PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
                     PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                     1,
                     64 * 1024,
@@ -167,15 +171,7 @@ mod win {
                     "named pipe already has a client",
                 ));
             }
-            unsafe {
-                let ok = ConnectNamedPipe(self.handle, ptr::null_mut());
-                if ok == 0 {
-                    let err = io::Error::last_os_error();
-                    if err.raw_os_error() != Some(ERROR_PIPE_CONNECTED as i32) {
-                        return Err(err);
-                    }
-                }
-            }
+            overlapped_connect(self.handle)?;
             self.connected.store(true, Ordering::SeqCst);
             Ok(PipeStream {
                 handle: self.handle,
@@ -217,7 +213,7 @@ mod win {
                     0,
                     ptr::null_mut(),
                     OPEN_EXISTING,
-                    FILE_ATTRIBUTE_NORMAL,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED,
                     ptr::null_mut(),
                 )
             };
@@ -234,8 +230,9 @@ mod win {
             Ok(Self { handle, owns: true })
         }
 
-        /// Duplicate the underlying handle so a reader and writer can operate
-        /// concurrently on the same duplex pipe without sharing `&mut`.
+        /// Duplicate the underlying handle so a reader and writer can each have
+        /// one overlapped operation in flight. A synchronous read on this pipe
+        /// blocks the matching write, which is how Save and workspace.open hung.
         pub fn try_clone(&self) -> io::Result<Self> {
             use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
             use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -261,52 +258,146 @@ mod win {
         }
     }
 
+    struct Event(HANDLE);
+
+    impl Event {
+        fn new() -> io::Result<Self> {
+            let handle = unsafe { CreateEventW(ptr::null(), FALSE, FALSE, ptr::null()) };
+            if handle.is_null() {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(Self(handle))
+            }
+        }
+    }
+
+    impl Drop for Event {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    fn overlapped_for(event: &Event) -> OVERLAPPED {
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        overlapped.hEvent = event.0;
+        overlapped
+    }
+
+    fn pipe_closed(err: &std::io::Error) -> bool {
+        matches!(
+            err.raw_os_error(),
+            Some(code) if code == ERROR_BROKEN_PIPE as i32 || code == ERROR_NO_DATA as i32
+        )
+    }
+
+    fn finish_io(
+        handle: HANDLE,
+        ok: i32,
+        event: &Event,
+        overlapped: &OVERLAPPED,
+    ) -> io::Result<usize> {
+        if ok == 0 {
+            let err = io::Error::last_os_error();
+            if pipe_closed(&err) {
+                return Ok(0);
+            }
+            if err.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+                return Err(err);
+            }
+            let wait = unsafe { WaitForSingleObject(event.0, INFINITE) };
+            if wait != WAIT_OBJECT_0 {
+                return Err(io::Error::other(format!("pipe wait failed ({wait})")));
+            }
+        }
+        let mut transferred = 0u32;
+        let got = unsafe { GetOverlappedResult(handle, overlapped, &mut transferred, FALSE) };
+        if got == 0 {
+            let err = io::Error::last_os_error();
+            if pipe_closed(&err) {
+                return Ok(0);
+            }
+            return Err(err);
+        }
+        Ok(transferred as usize)
+    }
+
+    fn overlapped_connect(handle: HANDLE) -> io::Result<()> {
+        let event = Event::new()?;
+        let mut overlapped = overlapped_for(&event);
+        let ok = unsafe { ConnectNamedPipe(handle, &mut overlapped) };
+        if ok != 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) {
+            return Ok(());
+        }
+        if err.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+            return Err(err);
+        }
+        let wait = unsafe { WaitForSingleObject(event.0, INFINITE) };
+        if wait != WAIT_OBJECT_0 {
+            return Err(io::Error::other(format!(
+                "pipe connect wait failed ({wait})"
+            )));
+        }
+        let mut transferred = 0u32;
+        let got = unsafe { GetOverlappedResult(handle, &overlapped, &mut transferred, FALSE) };
+        if got == 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) {
+                return Ok(());
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
     impl io::Read for PipeStream {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let mut read = 0u32;
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            let event = Event::new()?;
+            let mut overlapped = overlapped_for(&event);
             let ok = unsafe {
                 ReadFile(
                     self.handle,
-                    buf.as_mut_ptr() as *mut _,
+                    buf.as_mut_ptr(),
                     buf.len() as u32,
-                    &mut read,
                     ptr::null_mut(),
+                    &mut overlapped,
                 )
             };
-            if ok == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(read as usize)
+            finish_io(self.handle, ok, &event, &overlapped)
         }
     }
 
     impl io::Write for PipeStream {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            let mut written = 0u32;
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            let event = Event::new()?;
+            let mut overlapped = overlapped_for(&event);
             let ok = unsafe {
                 WriteFile(
                     self.handle,
-                    buf.as_ptr() as *const _,
+                    buf.as_ptr(),
                     buf.len() as u32,
-                    &mut written,
                     ptr::null_mut(),
+                    &mut overlapped,
                 )
             };
-            if ok == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(written as usize)
+            finish_io(self.handle, ok, &event, &overlapped)
         }
 
         fn flush(&mut self) -> io::Result<()> {
-            // WriteFile already copies bytes into the pipe buffer, so the peer's
-            // ReadFile can see them. FlushFileBuffers on a synchronous duplex pipe
-            // waits until every byte is read and also waits out the other thread's
-            // blocking ReadFile on the duplicate handle. That pair never finishes:
-            // the UI call sits in flush() before its timeout, and the core sits in
-            // flush() before it accepts the next request. Save and workspace.open
-            // then look like they do nothing.
-            let _ = self.handle;
+            // Overlapped WriteFile has already finished (or failed) before write()
+            // returns. FlushFileBuffers deadlocks a duplex pipe whose other thread
+            // is blocked in ReadFile.
             Ok(())
         }
     }

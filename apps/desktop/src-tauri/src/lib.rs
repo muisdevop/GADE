@@ -152,26 +152,40 @@ fn locate_core() -> Result<PathBuf, String> {
         tried.push(path.display().to_string());
     }
 
+    // A copy next to gade-desktop.exe can be older than `cargo build -p gade-core`.
+    // Use whichever file was written last so tauri dev does not keep a stale core.
+    let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let sidecar = dir.join(exe_name());
-            if sidecar.is_file() {
-                return Ok(sidecar);
-            }
-            tried.push(sidecar.display().to_string());
+            candidates.push(dir.join(exe_name()));
         }
     }
-
-    // Prefer debug during `tauri dev` so a stale release build cannot win.
     for profile in ["debug", "release"] {
-        let candidate = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../target")
-            .join(profile)
-            .join(exe_name());
-        if candidate.is_file() {
-            return Ok(candidate);
+        candidates.push(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../target")
+                .join(profile)
+                .join(exe_name()),
+        );
+    }
+    let mut best: Option<(SystemTime, PathBuf)> = None;
+    for candidate in candidates {
+        match candidate.metadata() {
+            Ok(meta) if meta.is_file() => {
+                let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                let newer = match &best {
+                    None => true,
+                    Some((at, _)) => modified > *at,
+                };
+                if newer {
+                    best = Some((modified, candidate));
+                }
+            }
+            _ => tried.push(candidate.display().to_string()),
         }
-        tried.push(candidate.display().to_string());
+    }
+    if let Some((_, path)) = best {
+        return Ok(path);
     }
 
     Err(format!(

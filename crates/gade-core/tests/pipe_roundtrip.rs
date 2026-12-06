@@ -83,7 +83,7 @@ fn pipe_open_and_save_return() {
         }
     });
 
-    let mut rpc = |id: u64, method: &str, params: Value| -> Value {
+    let rpc = |id: u64, method: &str, params: Value| -> Value {
         let line = json!({ "id": id, "method": method, "params": params }).to_string();
         let (done_tx, done_rx) = mpsc::channel();
         let mut writer = stream.try_clone().expect("clone writer");
@@ -100,9 +100,15 @@ fn pipe_open_and_save_return() {
             .recv_timeout(Duration::from_secs(5))
             .unwrap_or_else(|_| panic!("{method} flush timed out"))
             .unwrap_or_else(|e| panic!("{method} write failed: {e}"));
-        let value = expect_line(&rx, method);
-        assert_eq!(value["id"], id, "{method} id");
-        value
+        // workspace.opened and index.ready are pushed on the same pipe.
+        loop {
+            let value = expect_line(&rx, method);
+            if value.get("ok").is_none() {
+                continue;
+            }
+            assert_eq!(value["id"], id, "{method} id: {value}");
+            return value;
+        }
     };
 
     let hello = rpc(1, "hello", json!({}));
