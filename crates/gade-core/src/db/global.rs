@@ -41,9 +41,7 @@ impl GlobalDb {
     pub fn recent_workspaces(&self, limit: usize) -> Result<Vec<String>, Fault> {
         let mut stmt = self
             .conn
-            .prepare(
-                "SELECT path FROM recent_workspaces ORDER BY opened_at DESC LIMIT ?1",
-            )
+            .prepare("SELECT path FROM recent_workspaces ORDER BY opened_at DESC LIMIT ?1")
             .map_err(|e| ("IO".to_string(), e.to_string()))?;
         let rows = stmt
             .query_map([limit as i64], |r| r.get(0))
@@ -69,8 +67,7 @@ impl GlobalDb {
     }
 
     pub fn save_editor_state(&self, workspace_path: &str, state: &Value) -> Result<(), Fault> {
-        let json = serde_json::to_string(state)
-            .map_err(|e| ("IO".to_string(), e.to_string()))?;
+        let json = serde_json::to_string(state).map_err(|e| ("IO".to_string(), e.to_string()))?;
         self.conn
             .execute(
                 "INSERT INTO editor_state(workspace_path, state_json) VALUES (?1, ?2)
@@ -131,8 +128,7 @@ impl GlobalDb {
     }
 
     pub fn set_provider_config(&self, id: &str, config: &Value) -> Result<(), Fault> {
-        let json =
-            serde_json::to_string(config).map_err(|e| ("IO".to_string(), e.to_string()))?;
+        let json = serde_json::to_string(config).map_err(|e| ("IO".to_string(), e.to_string()))?;
         self.conn
             .execute(
                 "INSERT INTO providers(id, config_json) VALUES (?1, ?2)
@@ -166,9 +162,7 @@ impl GlobalDb {
             .prepare("SELECT id, config_json FROM providers ORDER BY id ASC")
             .map_err(|e| ("IO".to_string(), e.to_string()))?;
         let rows = stmt
-            .query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
             .map_err(|e| ("IO".to_string(), e.to_string()))?;
         let mut out = Vec::new();
         for row in rows {
@@ -217,11 +211,7 @@ impl GlobalDb {
 
     pub fn get_meta(&self, key: &str) -> Result<Option<String>, Fault> {
         self.conn
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?1",
-                [key],
-                |r| r.get(0),
-            )
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
             .optional_row()
     }
 
@@ -257,8 +247,7 @@ impl GlobalDb {
         for row in rows {
             let (id, ts, kind, session, summary, detail_json) =
                 row.map_err(|e| ("IO".to_string(), e.to_string()))?;
-            let detail: Value =
-                serde_json::from_str(&detail_json).unwrap_or(Value::Null);
+            let detail: Value = serde_json::from_str(&detail_json).unwrap_or(Value::Null);
             out.push(serde_json::json!({
                 "id": id,
                 "ts": ts,

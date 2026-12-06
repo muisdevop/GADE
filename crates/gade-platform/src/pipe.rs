@@ -23,8 +23,7 @@ mod win {
         TOKEN_USER,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, OPEN_EXISTING,
-        PIPE_ACCESS_DUPLEX,
+        CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
     };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
@@ -232,10 +231,7 @@ mod win {
                 }
                 return Err(err);
             }
-            Ok(Self {
-                handle,
-                owns: true,
-            })
+            Ok(Self { handle, owns: true })
         }
 
         /// Duplicate the underlying handle so a reader and writer can operate
@@ -303,12 +299,15 @@ mod win {
         }
 
         fn flush(&mut self) -> io::Result<()> {
-            let ok = unsafe { FlushFileBuffers(self.handle) };
-            if ok == 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
+            // WriteFile already copies bytes into the pipe buffer, so the peer's
+            // ReadFile can see them. FlushFileBuffers on a synchronous duplex pipe
+            // waits until every byte is read and also waits out the other thread's
+            // blocking ReadFile on the duplicate handle. That pair never finishes:
+            // the UI call sits in flush() before its timeout, and the core sits in
+            // flush() before it accepts the next request. Save and workspace.open
+            // then look like they do nothing.
+            let _ = self.handle;
+            Ok(())
         }
     }
 

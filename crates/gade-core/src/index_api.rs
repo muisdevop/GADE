@@ -45,20 +45,23 @@ impl State {
 
     pub(crate) fn index_definition(&mut self, params: &Value) -> Result<Value, (String, String)> {
         let name = required_str(params, "name")?;
-        let rows = gade_index::definition(self.workspace()?.db.conn(), &name).map_err(index_fault)?;
+        let rows =
+            gade_index::definition(self.workspace()?.db.conn(), &name).map_err(index_fault)?;
         Ok(json!({ "name": name, "definitions": rows }))
     }
 
     pub(crate) fn index_references(&mut self, params: &Value) -> Result<Value, (String, String)> {
         let name = required_str(params, "name")?;
-        let rows = gade_index::references(self.workspace()?.db.conn(), &name).map_err(index_fault)?;
+        let rows =
+            gade_index::references(self.workspace()?.db.conn(), &name).map_err(index_fault)?;
         Ok(json!({ "name": name, "references": rows }))
     }
 
     pub(crate) fn index_retrieve(&mut self, params: &Value) -> Result<Value, (String, String)> {
         let query = required_str(params, "query")?;
         let limit = params.get("limit").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
-        let hits = gade_index::retrieve(self.workspace()?.db.conn(), &query, limit).map_err(index_fault)?;
+        let hits = gade_index::retrieve(self.workspace()?.db.conn(), &query, limit)
+            .map_err(index_fault)?;
         Ok(json!({ "query": query, "hits": hits }))
     }
 
@@ -88,7 +91,9 @@ impl State {
             if start.elapsed() >= Duration::from_millis(timeout_ms) {
                 return Err((
                     "TIMEOUT".into(),
-                    format!("index not ready after {timeout_ms}ms (state={state}, queued={queued})"),
+                    format!(
+                        "index not ready after {timeout_ms}ms (state={state}, queued={queued})"
+                    ),
                 ));
             }
             thread::sleep(Duration::from_millis(10));
@@ -111,7 +116,11 @@ impl State {
             let line = hit.get("line").and_then(|v| v.as_i64()).unwrap_or(0);
             let signature = hit.get("signature").and_then(|v| v.as_str()).unwrap_or("");
             let snippet = hit.get("snippet").and_then(|v| v.as_str()).unwrap_or("");
-            let shown = if signature.is_empty() { snippet } else { signature };
+            let shown = if signature.is_empty() {
+                snippet
+            } else {
+                signature
+            };
             out.push_str(&format!("- {path}:{line} {shown}\n"));
             if let Some(related) = hit.get("related").and_then(|v| v.as_array()) {
                 for rel in related.iter().take(4) {

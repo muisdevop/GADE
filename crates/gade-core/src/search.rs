@@ -46,10 +46,16 @@ fn glob_match(pattern: &str, path: &str) -> bool {
         return true;
     }
     if let Some(rest) = pattern.strip_prefix("**/") {
-        return path.ends_with(rest) || path.contains(&format!("/{rest}")) || glob_match(rest, path);
+        return path.ends_with(rest)
+            || path.contains(&format!("/{rest}"))
+            || glob_match(rest, path);
     }
     if let Some(stem) = pattern.strip_prefix("*.") {
-        return path.ends_with(&format!(".{stem}")) || Path::new(path).extension().map(|e| e == stem).unwrap_or(false);
+        return path.ends_with(&format!(".{stem}"))
+            || Path::new(path)
+                .extension()
+                .map(|e| e == stem)
+                .unwrap_or(false);
     }
     if pattern.contains('*') {
         let parts: Vec<&str> = pattern.split('*').collect();

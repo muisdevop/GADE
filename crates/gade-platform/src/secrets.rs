@@ -15,27 +15,25 @@ mod win {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::FALSE;
     use windows_sys::Win32::Security::Credentials::{
-        CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
-        CRED_TYPE_GENERIC,
+        CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_ENTERPRISE,
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
     };
 
     // ERROR_NOT_FOUND = 1168
     const ERROR_NOT_FOUND: i32 = 1168;
 
     fn wide(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
 
     fn target(name: &str) -> String {
         format!("{TARGET_PREFIX}{name}")
     }
 
-    pub fn set(name: &str, value: &str) -> Result<(), String> {
-        if name.is_empty() || name.contains('/') || name.contains('\\') {
-            return Err("invalid secret name".into());
-        }
-        let target_w = wide(&target(name));
-        let mut blob: Vec<u8> = value.as_bytes().to_vec();
+    fn write_generic(target_w: &[u16], user_w: &mut [u16], blob: &mut [u8], persist: u32) -> bool {
         let cred = CREDENTIALW {
             Flags: 0,
             Type: CRED_TYPE_GENERIC,
@@ -44,18 +42,47 @@ mod win {
             LastWritten: unsafe { std::mem::zeroed() },
             CredentialBlobSize: blob.len() as u32,
             CredentialBlob: blob.as_mut_ptr(),
-            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            Persist: persist,
             AttributeCount: 0,
             Attributes: std::ptr::null_mut(),
             TargetAlias: std::ptr::null_mut(),
-            UserName: std::ptr::null_mut(),
+            UserName: user_w.as_mut_ptr(),
         };
-        let ok = unsafe { CredWriteW(&cred, 0) };
-        if ok == FALSE {
-            return Err(format!("CredWriteW failed: {}", std::io::Error::last_os_error()));
+        unsafe { CredWriteW(&cred, 0) != FALSE }
+    }
+
+    pub fn set(name: &str, value: &str) -> Result<(), String> {
+        if name.is_empty() || name.contains('/') || name.contains('\\') {
+            return Err("invalid secret name".into());
         }
+        if value.is_empty() {
+            return Err("secret value is empty".into());
+        }
+        let target_w = wide(&target(name));
+        let mut blob: Vec<u8> = value.as_bytes().to_vec();
+        // A null UserName is ERROR_INVALID_PARAMETER on some Windows builds.
+        let mut user_w = wide("gade");
+        let local_ok = write_generic(
+            &target_w,
+            &mut user_w,
+            &mut blob,
+            CRED_PERSIST_LOCAL_MACHINE,
+        );
+        if local_ok {
+            blob.fill(0);
+            return Ok(());
+        }
+        let local_err = std::io::Error::last_os_error();
+        let enterprise_ok =
+            write_generic(&target_w, &mut user_w, &mut blob, CRED_PERSIST_ENTERPRISE);
         blob.fill(0);
-        Ok(())
+        if enterprise_ok {
+            return Ok(());
+        }
+        let enterprise_err = std::io::Error::last_os_error();
+        Err(format!(
+            "CredWriteW failed: {local_err}; enterprise retry: {enterprise_err}"
+        ))
     }
 
     pub fn get(name: &str) -> Result<Option<String>, String> {
@@ -114,6 +141,9 @@ mod win {
     pub fn set(name: &str, value: &str) -> Result<(), String> {
         if name.is_empty() || name.contains('/') || name.contains('\\') {
             return Err("invalid secret name".into());
+        }
+        if value.is_empty() {
+            return Err("secret value is empty".into());
         }
         let dir = vault_dir();
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;

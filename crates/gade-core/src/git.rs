@@ -175,7 +175,8 @@ pub fn blame(cwd: &Path, rel: &str) -> Result<Value, GitFault> {
     if rel.is_empty() || rel.contains("..") || rel.contains('\0') {
         return Err(GitFault::Other("invalid blame path".into()));
     }
-    let (code, stdout, stderr) = git(cwd, &["blame", "--porcelain", "--", &rel]).map_err(GitFault::Other)?;
+    let (code, stdout, stderr) =
+        git(cwd, &["blame", "--porcelain", "--", &rel]).map_err(GitFault::Other)?;
     if code != 0 {
         return Err(classify("blame", &stderr));
     }
@@ -240,7 +241,8 @@ fn classify(op: &str, stderr: &str) -> GitFault {
 
 pub fn redact_git(input: &str) -> String {
     let url = regex::Regex::new(r"https?://[^/\s:@]+:[^/\s@]+@").expect("url redact");
-    let secret = regex::Regex::new(r"(?i)(token|password|secret|key)([=: ]+)\S+").expect("secret redact");
+    let secret =
+        regex::Regex::new(r"(?i)(token|password|secret|key)([=: ]+)\S+").expect("secret redact");
     let urls = url.replace_all(input, "https://***@");
     let scrubbed = secret.replace_all(&urls, "$1$2***");
     let trimmed = scrubbed.trim();
@@ -257,7 +259,8 @@ mod tests {
 
     #[test]
     fn redacts_embedded_credentials() {
-        let raw = "fatal: unable to access 'https://user:supersecret-token@example.invalid/repo.git'";
+        let raw =
+            "fatal: unable to access 'https://user:supersecret-token@example.invalid/repo.git'";
         let clean = redact_git(raw);
         assert!(!clean.contains("supersecret-token"));
         assert!(clean.contains("https://***@"));

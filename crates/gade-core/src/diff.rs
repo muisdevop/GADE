@@ -37,10 +37,7 @@ pub fn hunks(before: &str, after: &str) -> Vec<Hunk> {
                         old_start = change.old_index().unwrap_or(0) + 1;
                     }
                     if new_start == usize::MAX {
-                        new_start = change
-                            .new_index()
-                            .map(|i| i + 1)
-                            .unwrap_or(old_start);
+                        new_start = change.new_index().map(|i| i + 1).unwrap_or(old_start);
                     }
                     old_text.push_str(change.value());
                     old_count += 1;
@@ -51,10 +48,7 @@ pub fn hunks(before: &str, after: &str) -> Vec<Hunk> {
                         new_start = change.new_index().unwrap_or(0) + 1;
                     }
                     if old_start == usize::MAX {
-                        old_start = change
-                            .old_index()
-                            .map(|i| i + 1)
-                            .unwrap_or(new_start);
+                        old_start = change.old_index().map(|i| i + 1).unwrap_or(new_start);
                     }
                     new_text.push_str(change.value());
                     new_count += 1;

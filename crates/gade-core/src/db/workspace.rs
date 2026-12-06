@@ -337,11 +337,9 @@ impl WorkspaceDb {
 
     pub fn load_draft(&self, path: &str) -> Result<Option<String>, Fault> {
         self.conn
-            .query_row(
-                "SELECT content FROM drafts WHERE path = ?1",
-                [path],
-                |r| r.get(0),
-            )
+            .query_row("SELECT content FROM drafts WHERE path = ?1", [path], |r| {
+                r.get(0)
+            })
             .optional()
             .map_err(|e| ("IO".to_string(), e.to_string()))
     }
@@ -714,7 +712,14 @@ impl WorkspaceDb {
                    chat_cursor = excluded.chat_cursor,
                    turn_json = excluded.turn_json,
                    updated_at = excluded.updated_at",
-                rusqlite::params![session, mode, last_seq as i64, chat_cursor, turn_json, now_ms()],
+                rusqlite::params![
+                    session,
+                    mode,
+                    last_seq as i64,
+                    chat_cursor,
+                    turn_json,
+                    now_ms()
+                ],
             )
             .map_err(|e| ("IO".to_string(), e.to_string()))?;
         Ok(())

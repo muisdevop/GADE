@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
@@ -91,7 +91,9 @@ static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
 static START_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 fn registry() -> Result<std::sync::MutexGuard<'static, Registry>, String> {
-    REGISTRY.lock().map_err(|_| "core lock poisoned".to_string())
+    REGISTRY
+        .lock()
+        .map_err(|_| "core lock poisoned".to_string())
 }
 
 /// Same folder reuses the process. A shared process is not retargeted to a
@@ -218,7 +220,10 @@ fn spawn_process() -> Result<Spawned, String> {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     );
-    log(&format!("starting core at {} on {pipe_name}", path.display()));
+    log(&format!(
+        "starting core at {} on {pipe_name}",
+        path.display()
+    ));
     let mut child = Command::new(&path)
         .arg("--pipe")
         .arg(&pipe_name)
@@ -325,7 +330,11 @@ fn detach_label_locked(reg: &mut Registry, label: &str) -> Option<Arc<Slot>> {
         return None;
     }
     if let Some(root) = prev.shared.root.lock().ok().and_then(|r| r.clone()) {
-        if reg.by_root.get(&root).is_some_and(|s| Arc::ptr_eq(s, &prev)) {
+        if reg
+            .by_root
+            .get(&root)
+            .is_some_and(|s| Arc::ptr_eq(s, &prev))
+        {
             reg.by_root.remove(&root);
         }
     }
@@ -366,7 +375,9 @@ fn move_label(label: &str, target: &Arc<Slot>) -> Result<(), String> {
 }
 
 fn detach_window(label: &str) {
-    let doomed = registry().ok().and_then(|mut reg| detach_label_locked(&mut reg, label));
+    let doomed = registry()
+        .ok()
+        .and_then(|mut reg| detach_label_locked(&mut reg, label));
     if let Some(slot) = doomed {
         log(&format!("window {label} closed; stopping its core"));
         kill_slot(&slot);
@@ -392,7 +403,13 @@ fn start_slot(app: &AppHandle, label: &str) -> Result<Arc<Slot>, String> {
             root: Mutex::new(None),
         },
     });
-    spawn_reader(app, &slot, spawned.reader, spawned.pending, spawned.pipe_name);
+    spawn_reader(
+        app,
+        &slot,
+        spawned.reader,
+        spawned.pending,
+        spawned.pipe_name,
+    );
     let doomed = {
         let mut reg = registry()?;
         let doomed = detach_label_locked(&mut reg, label);
@@ -407,7 +424,10 @@ fn start_slot(app: &AppHandle, label: &str) -> Result<Arc<Slot>, String> {
 
 fn revive(app: &AppHandle, slot: &Arc<Slot>) -> Result<(), String> {
     let spawned = spawn_process()?;
-    let mut guard = slot.core.lock().map_err(|_| "core mutex poisoned".to_string())?;
+    let mut guard = slot
+        .core
+        .lock()
+        .map_err(|_| "core mutex poisoned".to_string())?;
     if let Ok(mut map) = guard.pending.lock() {
         for (_, pending) in map.drain() {
             let _ = pending.tx.send(core_dead_response());
@@ -416,7 +436,13 @@ fn revive(app: &AppHandle, slot: &Arc<Slot>) -> Result<(), String> {
     let old = std::mem::replace(&mut *guard, spawned.core);
     drop(old);
     slot.shared.dead.store(false, Ordering::SeqCst);
-    spawn_reader(app, slot, spawned.reader, spawned.pending, spawned.pipe_name);
+    spawn_reader(
+        app,
+        slot,
+        spawned.reader,
+        spawned.pending,
+        spawned.pipe_name,
+    );
     Ok(())
 }
 
@@ -491,7 +517,8 @@ fn slot_for_workspace(app: &AppHandle, label: &str, key: &str) -> Result<Arc<Slo
         }
         Plan::Reuse(slot) => {
             if !reserve(&slot, key)? {
-                let owner = live_owner(key)?.ok_or_else(|| format!("core for {key} disappeared"))?;
+                let owner =
+                    live_owner(key)?.ok_or_else(|| format!("core for {key} disappeared"))?;
                 log(&format!("{label} attached to existing core for {key}"));
                 move_label(label, &owner)?;
                 return Ok(owner);
@@ -509,7 +536,8 @@ fn slot_for_workspace(app: &AppHandle, label: &str, key: &str) -> Result<Arc<Slo
                 }
             }
             if !reserve(&slot, key)? {
-                let owner = live_owner(key)?.ok_or_else(|| format!("core for {key} disappeared"))?;
+                let owner =
+                    live_owner(key)?.ok_or_else(|| format!("core for {key} disappeared"))?;
                 move_label(label, &owner)?;
                 return Ok(owner);
             }
@@ -635,14 +663,54 @@ impl Core {
 }
 
 fn invoke(app: &AppHandle, slot: &Arc<Slot>, method: &str, params: Value) -> Result<Value, String> {
+    let started = Instant::now();
     if slot_dead(slot) {
         revive(app, slot)?;
     }
-    let mut core = slot.core.lock().map_err(|_| "core mutex poisoned".to_string())?;
+    let mut core = slot
+        .core
+        .lock()
+        .map_err(|_| "core mutex poisoned".to_string())?;
     match core.call(method, params) {
-        Ok(response) => Ok(response),
+        Ok(response) => {
+            if matches!(
+                method,
+                "workspace.open"
+                    | "workspace.create"
+                    | "providers.configure"
+                    | "providers.set_default"
+            ) {
+                let ok = response
+                    .get("ok")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if ok {
+                    log(&format!(
+                        "{method} ok in {}ms",
+                        started.elapsed().as_millis()
+                    ));
+                } else {
+                    let code = response
+                        .pointer("/error/code")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("ERROR");
+                    let message = response
+                        .pointer("/error/message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    log(&format!(
+                        "{method} {code}: {message} ({}ms)",
+                        started.elapsed().as_millis()
+                    ));
+                }
+            }
+            Ok(response)
+        }
         Err(e) => {
-            log(&format!("{method} failed: {e}"));
+            log(&format!(
+                "{method} failed after {}ms: {e}",
+                started.elapsed().as_millis()
+            ));
             slot.shared.dead.store(true, Ordering::SeqCst);
             Err(e)
         }
@@ -680,7 +748,12 @@ fn call_workspace(
     Ok(response)
 }
 
-fn call_blocking(app: AppHandle, label: String, method: &str, params: Value) -> Result<Value, String> {
+fn call_blocking(
+    app: AppHandle,
+    label: String,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
     if method == "workspace.open" || method == "workspace.create" {
         return call_workspace(app, label, method, params);
     }
@@ -735,7 +808,10 @@ async fn core_restart(app: AppHandle, window: Window) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let slot = core_for_label(&app, &label)?;
         revive(&app, &slot)?;
-        let core = slot.core.lock().map_err(|_| "core mutex poisoned".to_string())?;
+        let core = slot
+            .core
+            .lock()
+            .map_err(|_| "core mutex poisoned".to_string())?;
         let root = slot.shared.root.lock().ok().and_then(|r| r.clone());
         let attached = slot.shared.windows.lock().map(|w| w.len()).unwrap_or(0);
         Ok(json!({

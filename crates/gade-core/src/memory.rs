@@ -18,7 +18,10 @@ pub fn topic_path(root: &Path, topic: &str) -> Result<PathBuf, String> {
     {
         return Err("invalid memory topic".into());
     }
-    Ok(root.join(".gade").join("memory").join(format!("{topic}.md")))
+    Ok(root
+        .join(".gade")
+        .join("memory")
+        .join(format!("{topic}.md")))
 }
 
 pub fn get(root: &Path, topic: Option<&str>) -> Result<Value, String> {

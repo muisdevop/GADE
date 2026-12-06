@@ -166,9 +166,7 @@ fn parse_propose(rest: &str) -> Result<(String, String), String> {
     let body = if let Some(inner) = after.strip_prefix("```") {
         let inner = inner.trim_start_matches(|c: char| c.is_ascii_alphabetic());
         let inner = inner.trim_start_matches('\n');
-        let end = inner
-            .rfind("```")
-            .ok_or("missing closing fence")?;
+        let end = inner.rfind("```").ok_or("missing closing fence")?;
         inner[..end].to_string()
     } else {
         after.to_string()

@@ -3,18 +3,18 @@
 pub mod agent;
 pub mod db;
 mod diagnostics;
-mod index_api;
-mod index_worker;
-mod session_api;
 pub mod diff;
 pub mod export_ts;
 pub mod git;
 pub mod ignore_walk;
+mod index_api;
+mod index_worker;
 pub mod memory;
 pub mod protocol;
 pub mod providers;
 pub mod search;
 pub mod server;
+mod session_api;
 pub mod tools;
 pub mod watch;
 pub mod workspace;
@@ -156,7 +156,10 @@ impl State {
                 if meta.len() >= MAX_FILE_BYTES {
                     return Err((
                         "TOO_LARGE".to_string(),
-                        format!("{rel} is {} bytes; open limit is {MAX_FILE_BYTES}", meta.len()),
+                        format!(
+                            "{rel} is {} bytes; open limit is {MAX_FILE_BYTES}",
+                            meta.len()
+                        ),
                     ));
                 }
                 let bytes = std::fs::read(&path)
@@ -189,12 +192,7 @@ impl State {
             }
 
             "editor.state.save" => {
-                let root = self
-                    .workspace()?
-                    .ws
-                    .root()
-                    .to_string_lossy()
-                    .to_string();
+                let root = self.workspace()?.ws.root().to_string_lossy().to_string();
                 self.global.save_editor_state(&root, &params)?;
                 Ok(json!({ "ok": true }))
             }
@@ -205,11 +203,7 @@ impl State {
                         .map(|c| c.to_string_lossy().to_string())
                         .unwrap_or(p)
                 } else {
-                    self.workspace()?
-                        .ws
-                        .root()
-                        .to_string_lossy()
-                        .to_string()
+                    self.workspace()?.ws.root().to_string_lossy().to_string()
                 };
                 let state = self.global.load_editor_state(&root)?;
                 Ok(json!({ "state": state }))
@@ -220,17 +214,17 @@ impl State {
             "keymap.set" => {
                 let mode = required_str(&params, "mode")?;
                 if !matches!(mode.as_str(), "default" | "vim" | "emacs") {
-                    return Err(("BAD_PARAMS".into(), "mode must be default, vim, or emacs".into()));
+                    return Err((
+                        "BAD_PARAMS".into(),
+                        "mode must be default, vim, or emacs".into(),
+                    ));
                 }
                 self.global.set_keymap(&mode)?;
                 Ok(json!({ "mode": mode }))
             }
 
             "events.subscribe" => {
-                let last_seq = params
-                    .get("last_seq")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
+                let last_seq = params.get("last_seq").and_then(|v| v.as_u64()).unwrap_or(0);
                 let opened = self.workspace()?;
                 let session = opened.session_id.clone();
                 let rows = opened.db.events_after(&session, last_seq)?;
@@ -305,7 +299,10 @@ impl State {
             "mode.set" => {
                 let next = required_str(&params, "mode")?;
                 if !validate_mode(&next) {
-                    return Err(("BAD_PARAMS".into(), "mode must be chat|review|semi|full".into()));
+                    return Err((
+                        "BAD_PARAMS".into(),
+                        "mode must be chat|review|semi|full".into(),
+                    ));
                 }
                 let current = self.workspace()?.db.mode()?;
                 let confirmed = params
@@ -365,7 +362,10 @@ impl State {
                 git::status(&root).map_err(|e| ("GIT".into(), e))
             }
             "git.diff" => {
-                let staged = params.get("staged").and_then(|v| v.as_bool()).unwrap_or(false);
+                let staged = params
+                    .get("staged")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let root = self.workspace()?.ws.root().to_path_buf();
                 git::diff(&root, staged).map_err(|e| ("GIT".into(), e))
             }
@@ -460,10 +460,14 @@ impl State {
             "secrets.set" => {
                 let name = required_str(&params, "name")?;
                 let value = required_str(&params, "value")?;
-                gade_platform::secrets::set(&name, &value)
-                    .map_err(|e| ("SECRETS".into(), e))?;
+                gade_platform::secrets::set(&name, &value).map_err(|e| ("SECRETS".into(), e))?;
                 self.global.secret_index_add(&name)?;
-                self.audit("secrets.set", None, &format!("secret set: {name}"), &json!({ "name": name }))?;
+                self.audit(
+                    "secrets.set",
+                    None,
+                    &format!("secret set: {name}"),
+                    &json!({ "name": name }),
+                )?;
                 Ok(json!({ "name": name, "stored": true }))
             }
             "secrets.get" => {
@@ -483,10 +487,15 @@ impl State {
             }
             "secrets.delete" => {
                 let name = required_str(&params, "name")?;
-                let deleted = gade_platform::secrets::delete(&name)
-                    .map_err(|e| ("SECRETS".into(), e))?;
+                let deleted =
+                    gade_platform::secrets::delete(&name).map_err(|e| ("SECRETS".into(), e))?;
                 self.global.secret_index_remove(&name)?;
-                self.audit("secrets.delete", None, &format!("secret deleted: {name}"), &json!({ "name": name }))?;
+                self.audit(
+                    "secrets.delete",
+                    None,
+                    &format!("secret deleted: {name}"),
+                    &json!({ "name": name }),
+                )?;
                 Ok(json!({ "name": name, "deleted": deleted }))
             }
 
@@ -557,10 +566,7 @@ impl State {
                     Ok(Some(key)) => key,
                     Ok(None) if local => String::new(),
                     Ok(None) => {
-                        return Err((
-                            "NO_SECRET".into(),
-                            format!("secret {secret_name} not set"),
-                        ))
+                        return Err(("NO_SECRET".into(), format!("secret {secret_name} not set")))
                     }
                     Err(e) => return Err(("SECRETS".into(), e)),
                 };
@@ -645,10 +651,7 @@ impl State {
                         None,
                         json!({ "command": command, "tier": "direct" }),
                     )?;
-                    let use_pty = params
-                        .get("pty")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true);
+                    let use_pty = params.get("pty").and_then(|v| v.as_bool()).unwrap_or(true);
                     let timeout_secs = params
                         .get("timeout_secs")
                         .and_then(|v| v.as_u64())
@@ -850,14 +853,9 @@ impl State {
             self_writes: HashSet::new(),
             index: None,
         });
-        self.start_index_worker();
         let excludes = self.workspace.as_ref().unwrap().db.excludes()?;
-        let entries = list_entries(
-            self.workspace.as_ref().unwrap().ws.root(),
-            "",
-            &excludes,
-        )
-        .map_err(|e| ("IO".to_string(), e))?;
+        let entries = list_entries(self.workspace.as_ref().unwrap().ws.root(), "", &excludes)
+            .map_err(|e| ("IO".to_string(), e))?;
         let entries: Vec<Value> = entries
             .into_iter()
             .map(|(name, path, is_dir)| json!({ "name": name, "path": path, "is_dir": is_dir }))
@@ -867,7 +865,12 @@ impl State {
             None,
             json!({ "root": root, "session": session_id }),
         )?;
-        let snapshot = self.snapshot_summary().unwrap_or_else(|_| json!({ "available": false }));
+        let snapshot = self
+            .snapshot_summary()
+            .unwrap_or_else(|_| json!({ "available": false }));
+        // FR-INDEX-006: the Opened payload is complete. Indexing starts after that
+        // so this call does not wait on reconcile or the indexer's SQLite writes.
+        self.start_index_worker();
         Ok(json!({
             "root": root,
             "entries": entries,
@@ -880,14 +883,11 @@ impl State {
 
     /// Second window on the same core: same session, no second indexer.
     fn opened_view(&mut self) -> Result<Value, (String, String)> {
-        if self
+        let needs_index = self
             .workspace
             .as_ref()
             .and_then(|opened| opened.index.as_ref())
-            .is_none()
-        {
-            self.start_index_worker();
-        }
+            .is_none();
         let root = self.workspace()?.ws.root().to_string_lossy().to_string();
         let session_id = self.workspace()?.session_id.clone();
         let project_id = self.workspace()?.project_id.clone();
@@ -898,7 +898,12 @@ impl State {
             .into_iter()
             .map(|(name, path, is_dir)| json!({ "name": name, "path": path, "is_dir": is_dir }))
             .collect();
-        let snapshot = self.snapshot_summary().unwrap_or_else(|_| json!({ "available": false }));
+        let snapshot = self
+            .snapshot_summary()
+            .unwrap_or_else(|_| json!({ "available": false }));
+        if needs_index {
+            self.start_index_worker();
+        }
         Ok(json!({
             "root": root,
             "entries": entries,
@@ -943,7 +948,10 @@ impl State {
         let journal_id = ulid::Ulid::new().to_string();
         let (session, actor) = {
             let opened = self.workspace()?;
-            let actor = if idem.as_deref().is_some_and(|k| k.starts_with("agent-") || k.starts_with("proposal-accept:")) {
+            let actor = if idem
+                .as_deref()
+                .is_some_and(|k| k.starts_with("agent-") || k.starts_with("proposal-accept:"))
+            {
                 "agent"
             } else {
                 "user"
@@ -991,9 +999,7 @@ impl State {
             .mark_journal_applied(&journal_id, &result)?;
         let _ = self.workspace()?.db.clear_draft(&rel);
         if let Some(opened) = self.workspace.as_mut() {
-            opened
-                .self_writes
-                .insert((rel.clone(), after_hash.clone()));
+            opened.self_writes.insert((rel.clone(), after_hash.clone()));
         }
         self.emit(
             "file.changed",
@@ -1033,10 +1039,7 @@ impl State {
                 if !extra.is_empty() {
                     prompt.push_str(&extra);
                 }
-                let chat = self.handle(
-                    "providers.chat",
-                    json!({ "id": pid, "text": prompt }),
-                )?;
+                let chat = self.handle("providers.chat", json!({ "id": pid, "text": prompt }))?;
                 let reply = chat
                     .get("text")
                     .and_then(|t| t.as_str())
@@ -1070,8 +1073,8 @@ impl State {
             }
         }
 
-        let mut turn = run_stub(&mode, &text, &root, &excludes)
-            .map_err(|e| ("AGENT".to_string(), e))?;
+        let mut turn =
+            run_stub(&mode, &text, &root, &excludes).map_err(|e| ("AGENT".to_string(), e))?;
         if !is_stub_command(&text) {
             turn.reply.push_str(&self.retrieval_appendix(&text));
         }
@@ -1274,7 +1277,9 @@ impl State {
         }
         if policy == "ask" {
             if self.turn_allow.get(risk.as_str()).copied().unwrap_or(false) {
-                return Ok(ToolOutcome::Ran(self.run_tool_now(mode, session, name, args)?));
+                return Ok(ToolOutcome::Ran(
+                    self.run_tool_now(mode, session, name, args)?,
+                ));
             }
             let hash = action_hash(name, &args);
             let id = ulid::Ulid::new().to_string();
@@ -1293,14 +1298,12 @@ impl State {
                 "action_hash": hash,
                 "payload": args,
             });
-            self.emit(
-                "approval.required",
-                None,
-                pending.clone(),
-            )?;
+            self.emit("approval.required", None, pending.clone())?;
             return Ok(ToolOutcome::Pending(pending));
         }
-        Ok(ToolOutcome::Ran(self.run_tool_now(mode, session, name, args)?))
+        Ok(ToolOutcome::Ran(
+            self.run_tool_now(mode, session, name, args)?,
+        ))
     }
 
     fn run_tool_now(
@@ -1346,8 +1349,8 @@ impl State {
             "read_file" => {
                 let path = required_str(&args, "path")?;
                 let full = self.workspace()?.ws.resolve(&path)?;
-                let text = std::fs::read_to_string(&full)
-                    .map_err(|e| ("IO".into(), e.to_string()))?;
+                let text =
+                    std::fs::read_to_string(&full).map_err(|e| ("IO".into(), e.to_string()))?;
                 let preview: String = text.chars().take(4000).collect();
                 json!({ "path": path, "content": preview, "truncated": text.len() > preview.len() })
             }
@@ -1392,7 +1395,10 @@ impl State {
                 git::status(&root).map_err(|e| ("GIT".into(), e))?
             }
             "git_diff" => {
-                let staged = args.get("staged").and_then(|v| v.as_bool()).unwrap_or(false);
+                let staged = args
+                    .get("staged")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let root = self.workspace()?.ws.root().to_path_buf();
                 git::diff(&root, staged).map_err(|e| ("GIT".into(), e))?
             }
@@ -1524,7 +1530,8 @@ impl State {
         let hunk_index = params
             .get("hunk")
             .and_then(|v| v.as_u64())
-            .ok_or(("BAD_PARAMS".into(), "missing hunk index".into()))? as usize;
+            .ok_or(("BAD_PARAMS".into(), "missing hunk index".into()))?
+            as usize;
         let prop = self
             .workspace()?
             .db
@@ -1582,7 +1589,8 @@ impl State {
         let hunk_index = params
             .get("hunk")
             .and_then(|v| v.as_u64())
-            .ok_or(("BAD_PARAMS".into(), "missing hunk index".into()))? as usize;
+            .ok_or(("BAD_PARAMS".into(), "missing hunk index".into()))?
+            as usize;
         let comment = optional_str(&params, "comment").unwrap_or_default();
         let prop = self
             .workspace()?
@@ -1708,11 +1716,7 @@ impl State {
                 .ok_or(("NO_WORKSPACE".to_string(), "open a workspace first".into()))?;
             opened.next_seq += 1;
             let seq = opened.next_seq;
-            (
-                opened.session_id.clone(),
-                opened.project_id.clone(),
-                seq,
-            )
+            (opened.session_id.clone(), opened.project_id.clone(), seq)
         };
         let id = ulid::Ulid::new().to_string();
         let ts = now_ms();
@@ -1745,11 +1749,7 @@ impl State {
     }
 
     /// Record an external file change (from the watcher), skipping self-writes.
-    pub fn note_external_change(
-        &mut self,
-        rel: &str,
-        hash: &str,
-    ) -> Result<(), (String, String)> {
+    pub fn note_external_change(&mut self, rel: &str, hash: &str) -> Result<(), (String, String)> {
         if let Some(opened) = self.workspace.as_mut() {
             if opened
                 .self_writes
@@ -1767,7 +1767,10 @@ impl State {
         Ok(())
     }
 
-    fn git_call(&mut self, result: Result<Value, git::GitFault>) -> Result<Value, (String, String)> {
+    fn git_call(
+        &mut self,
+        result: Result<Value, git::GitFault>,
+    ) -> Result<Value, (String, String)> {
         match result {
             Ok(value) => Ok(value),
             Err(git::GitFault::Auth(message)) => {
@@ -1865,11 +1868,7 @@ mod tests {
 
     fn temp_data() -> PathBuf {
         let n = TEST_SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!(
-            "gade-test-data-{}-{}",
-            std::process::id(),
-            n
-        ));
+        let dir = std::env::temp_dir().join(format!("gade-test-data-{}-{}", std::process::id(), n));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1905,6 +1904,14 @@ mod tests {
             json!({ "path": dir.to_string_lossy() }),
         ));
         assert!(resp.ok, "open failed: {:?}", resp.error);
+        assert_eq!(
+            resp.result
+                .as_ref()
+                .and_then(|r| r.get("index"))
+                .and_then(|v| v.as_str()),
+            Some("background"),
+            "workspace.open must return before indexing finishes"
+        );
         (st, dir)
     }
 
@@ -2011,7 +2018,10 @@ mod tests {
             }),
         ));
         assert!(second.ok);
-        assert_eq!(second.result.unwrap()["hash"], first.result.unwrap()["hash"]);
+        assert_eq!(
+            second.result.unwrap()["hash"],
+            first.result.unwrap()["hash"]
+        );
         assert_eq!(
             std::fs::read_to_string(dir.join("src/main.rs")).unwrap(),
             "tampered\n"
@@ -2152,9 +2162,14 @@ mod tests {
     fn semi_writes_and_session_revert() {
         let g = lock_env();
         let (mut st, dir) = open("semi", &g);
-        assert!(st
-            .dispatch(req(2, "mode.set", json!({ "mode": "semi", "confirm": true })))
-            .ok);
+        assert!(
+            st.dispatch(req(
+                2,
+                "mode.set",
+                json!({ "mode": "semi", "confirm": true })
+            ))
+            .ok
+        );
         let send = st.dispatch(req(
             3,
             "agent.send",
@@ -2163,16 +2178,14 @@ mod tests {
             }),
         ));
         assert!(send.ok, "{:?}", send.error);
-        assert!(send.result.unwrap()["proposals"][0]["applied"].as_bool().unwrap());
+        assert!(send.result.unwrap()["proposals"][0]["applied"]
+            .as_bool()
+            .unwrap());
         assert_eq!(
             std::fs::read_to_string(dir.join("src/main.rs")).unwrap(),
             "fn main() { semi }\n"
         );
-        let file_rev = st.dispatch(req(
-            4,
-            "file.revert",
-            json!({ "path": "src/main.rs" }),
-        ));
+        let file_rev = st.dispatch(req(4, "file.revert", json!({ "path": "src/main.rs" })));
         assert!(file_rev.ok, "{:?}", file_rev.error);
         assert!(file_rev.result.unwrap()["restored"]
             .as_array()
@@ -2276,8 +2289,8 @@ mod tests {
     fn terminal_run_full_direct() {
         let g = lock_env();
         let (mut st, _dir) = open("term", &g);
-        assert!(st
-            .dispatch(req(
+        assert!(
+            st.dispatch(req(
                 2,
                 "mode.set",
                 json!({
@@ -2286,7 +2299,8 @@ mod tests {
                     "direct_ack": DIRECT_ACK,
                 }),
             ))
-            .ok);
+            .ok
+        );
         let run = st.dispatch(req(
             3,
             "terminal.run",
@@ -2316,8 +2330,8 @@ mod tests {
     fn journal_list_and_exec_timeout() {
         let g = lock_env();
         let (mut st, _dir) = open("journ", &g);
-        assert!(st
-            .dispatch(req(
+        assert!(
+            st.dispatch(req(
                 2,
                 "mode.set",
                 json!({
@@ -2326,7 +2340,8 @@ mod tests {
                     "direct_ack": DIRECT_ACK,
                 }),
             ))
-            .ok);
+            .ok
+        );
         let send = st.dispatch(req(
             3,
             "agent.send",
@@ -2359,9 +2374,14 @@ mod tests {
     fn mode_downgrade_is_immediate() {
         let g = lock_env();
         let (mut st, _dir) = open("down", &g);
-        assert!(st
-            .dispatch(req(2, "mode.set", json!({ "mode": "review", "confirm": true })))
-            .ok);
+        assert!(
+            st.dispatch(req(
+                2,
+                "mode.set",
+                json!({ "mode": "review", "confirm": true })
+            ))
+            .ok
+        );
         let down = st.dispatch(req(3, "mode.set", json!({ "mode": "chat" })));
         assert!(down.ok, "{:?}", down.error);
         assert_eq!(down.result.unwrap()["mode"], "chat");
@@ -2371,8 +2391,8 @@ mod tests {
     fn agent_cancel_blocks_tools() {
         let g = lock_env();
         let (mut st, _dir) = open("cancel", &g);
-        assert!(st
-            .dispatch(req(
+        assert!(
+            st.dispatch(req(
                 2,
                 "mode.set",
                 json!({
@@ -2381,7 +2401,8 @@ mod tests {
                     "direct_ack": DIRECT_ACK,
                 }),
             ))
-            .ok);
+            .ok
+        );
         assert!(st.dispatch(req(3, "agent.cancel", json!({}))).ok);
         let call = st.dispatch(req(
             4,
@@ -2406,9 +2427,14 @@ mod tests {
     fn exec_asks_in_review_runs_after_allow() {
         let g = lock_env();
         let (mut st, _dir) = open("exec-ask", &g);
-        assert!(st
-            .dispatch(req(2, "mode.set", json!({ "mode": "review", "confirm": true })))
-            .ok);
+        assert!(
+            st.dispatch(req(
+                2,
+                "mode.set",
+                json!({ "mode": "review", "confirm": true })
+            ))
+            .ok
+        );
         let send = st.dispatch(req(
             3,
             "agent.send",
@@ -2449,11 +2475,15 @@ mod tests {
     fn full_requires_direct_ack_then_runs_exec() {
         let g = lock_env();
         let (mut st, _dir) = open("full-ack", &g);
-        let bare = st.dispatch(req(2, "mode.set", json!({ "mode": "full", "confirm": true })));
+        let bare = st.dispatch(req(
+            2,
+            "mode.set",
+            json!({ "mode": "full", "confirm": true }),
+        ));
         assert!(!bare.ok);
         assert_eq!(bare.error.unwrap().code, "DIRECT_ACK_REQUIRED");
-        assert!(st
-            .dispatch(req(
+        assert!(
+            st.dispatch(req(
                 3,
                 "mode.set",
                 json!({
@@ -2462,7 +2492,8 @@ mod tests {
                     "direct_ack": DIRECT_ACK,
                 }),
             ))
-            .ok);
+            .ok
+        );
         let send = st.dispatch(req(
             4,
             "agent.send",
@@ -2484,9 +2515,7 @@ mod tests {
         let g = lock_env();
         let (mut st, dir) = open("agent", &g);
         assert_eq!(
-            st.dispatch(req(2, "mode.get", json!({})))
-                .result
-                .unwrap()["mode"],
+            st.dispatch(req(2, "mode.get", json!({}))).result.unwrap()["mode"],
             "chat"
         );
         let chat = st.dispatch(req(
@@ -2505,9 +2534,14 @@ mod tests {
         let bump = st.dispatch(req(4, "mode.set", json!({ "mode": "review" })));
         assert!(!bump.ok);
         assert_eq!(bump.error.unwrap().code, "CONFIRM_REQUIRED");
-        assert!(st
-            .dispatch(req(5, "mode.set", json!({ "mode": "review", "confirm": true })))
-            .ok);
+        assert!(
+            st.dispatch(req(
+                5,
+                "mode.set",
+                json!({ "mode": "review", "confirm": true })
+            ))
+            .ok
+        );
 
         let propose = st.dispatch(req(
             6,
@@ -2534,9 +2568,14 @@ mod tests {
         let g = lock_env();
         let (mut st, dir) = open("hunk-reject", &g);
         std::fs::write(dir.join("src/main.rs"), "a\nb\nc\nd\n").unwrap();
-        assert!(st
-            .dispatch(req(2, "mode.set", json!({ "mode": "review", "confirm": true })))
-            .ok);
+        assert!(
+            st.dispatch(req(
+                2,
+                "mode.set",
+                json!({ "mode": "review", "confirm": true })
+            ))
+            .ok
+        );
         let propose = st.dispatch(req(
             3,
             "agent.send",
@@ -2559,7 +2598,11 @@ mod tests {
                 >= 1
         );
         let before = std::fs::read_to_string(dir.join("src/main.rs")).unwrap();
-        let reject = st.dispatch(req(5, "proposal.reject_hunk", json!({ "id": pid, "hunk": 0 })));
+        let reject = st.dispatch(req(
+            5,
+            "proposal.reject_hunk",
+            json!({ "id": pid, "hunk": 0 }),
+        ));
         assert!(reject.ok, "{:?}", reject.error);
         assert_eq!(reject.result.unwrap()["disk_unchanged"], true);
         assert_eq!(
@@ -2619,7 +2662,10 @@ mod tests {
             json!({ "query": "supersecretvalue" }),
         ));
         assert!(secret.ok, "{:?}", secret.error);
-        assert!(secret.result.unwrap()["hits"].as_array().unwrap().is_empty());
+        assert!(secret.result.unwrap()["hits"]
+            .as_array()
+            .unwrap()
+            .is_empty());
         let defs = st.dispatch(req(
             5,
             "index.definition",
@@ -2643,7 +2689,9 @@ mod tests {
                 .unwrap_or("")
                 .contains("hybrid_marker_alpha")
         }));
-        assert!(rows.iter().all(|h| h["related"].as_array().is_some_and(|r| r.len() <= 4)));
+        assert!(rows
+            .iter()
+            .all(|h| h["related"].as_array().is_some_and(|r| r.len() <= 4)));
     }
 
     #[test]
@@ -2707,9 +2755,14 @@ mod tests {
     fn agent_write_reports_syntax_diagnostics() {
         let g = lock_env();
         let (mut st, dir) = open("syntax", &g);
-        assert!(st
-            .dispatch(req(2, "mode.set", json!({ "mode": "semi", "confirm": true })))
-            .ok);
+        assert!(
+            st.dispatch(req(
+                2,
+                "mode.set",
+                json!({ "mode": "semi", "confirm": true })
+            ))
+            .ok
+        );
         let broken = st.dispatch(req(
             3,
             "agent.send",
@@ -2735,6 +2788,9 @@ mod tests {
         ));
         assert!(valid.ok, "{:?}", valid.error);
         let ok_write = &valid.result.unwrap()["proposals"][0]["write"];
-        assert!(ok_write.get("diagnostics").is_none() || ok_write["diagnostics"].as_array().unwrap().is_empty());
+        assert!(
+            ok_write.get("diagnostics").is_none()
+                || ok_write["diagnostics"].as_array().unwrap().is_empty()
+        );
     }
 }

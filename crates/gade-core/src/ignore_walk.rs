@@ -65,7 +65,9 @@ pub fn list_entries(
 }
 
 pub fn is_excluded(rel: &str, name: &str, excludes: &[String]) -> bool {
-    excludes.iter().any(|p| p == name || p == rel || rel.starts_with(&format!("{p}/")))
+    excludes
+        .iter()
+        .any(|p| p == name || p == rel || rel.starts_with(&format!("{p}/")))
 }
 
 fn is_gadeignored(root: &Path, rel: &str) -> bool {

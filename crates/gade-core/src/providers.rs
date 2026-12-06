@@ -181,7 +181,10 @@ fn chat_openai_stream(
         let Ok(v) = serde_json::from_str::<Value>(data) else {
             continue;
         };
-        if let Some(delta) = v.pointer("/choices/0/delta/content").and_then(|c| c.as_str()) {
+        if let Some(delta) = v
+            .pointer("/choices/0/delta/content")
+            .and_then(|c| c.as_str())
+        {
             if !delta.is_empty() {
                 text.push_str(delta);
                 on_delta(delta);

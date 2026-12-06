@@ -62,11 +62,10 @@ impl State {
 
     pub(crate) fn session_restore(&mut self) -> Result<Value, (String, String)> {
         let session = self.workspace()?.session_id.clone();
-        let snap = self
-            .workspace()?
-            .db
-            .load_snapshot(&session)?
-            .ok_or(("NO_SNAPSHOT".into(), "no session snapshot to restore".to_string()))?;
+        let snap = self.workspace()?.db.load_snapshot(&session)?.ok_or((
+            "NO_SNAPSHOT".into(),
+            "no session snapshot to restore".to_string(),
+        ))?;
         let mode = snap
             .get("mode")
             .and_then(|v| v.as_str())
@@ -80,7 +79,8 @@ impl State {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         self.direct_ack = direct_ack;
-        self.cancelled.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.cancelled
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         self.turn_allow.clear();
         let proposals = self.workspace()?.db.list_proposals(Some("pending"))?;
         let approvals = self.workspace()?.db.list_approvals(Some("pending"))?;
@@ -123,7 +123,8 @@ impl State {
         if raw.trim().is_empty() {
             return Ok(Vec::new());
         }
-        let parsed: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "tool": "unknown" }));
+        let parsed: Value =
+            serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "tool": "unknown" }));
         let tool = parsed
             .get("tool")
             .and_then(|v| v.as_str())
@@ -293,10 +294,15 @@ impl State {
             .iter()
             .filter_map(|m| m.get("id").and_then(|v| v.as_str()).map(str::to_string))
             .collect();
-        let meta = json!({ "compacted": true, "dropped": ids.len(), "tool_bodies_dropped": tool_dropped });
-        self.workspace()?
-            .db
-            .add_message_at(&session, "summary", &summary, Some(&meta), created_at)?;
+        let meta =
+            json!({ "compacted": true, "dropped": ids.len(), "tool_bodies_dropped": tool_dropped });
+        self.workspace()?.db.add_message_at(
+            &session,
+            "summary",
+            &summary,
+            Some(&meta),
+            created_at,
+        )?;
         self.workspace()?.db.delete_messages(&ids)?;
         self.ensure_event_log_intact(&session, events_before)?;
         self.emit(
@@ -337,10 +343,13 @@ impl State {
             Some(cmd) if !cmd.trim().is_empty() => cmd,
             _ => default_diagnostics_command(&root)?,
         };
-        let ran = run_exec_timed(&root, &command, 30, Some(&self.cancel_flag())).map_err(|e| {
-            ("DIAGNOSTICS".into(), e)
-        })?;
-        if ran.get("timed_out").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let ran = run_exec_timed(&root, &command, 30, Some(&self.cancel_flag()))
+            .map_err(|e| ("DIAGNOSTICS".into(), e))?;
+        if ran
+            .get("timed_out")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
             let message = "diagnostics command timed out";
             self.raise_error("DIAGNOSTICS", message)?;
             return Err(("DIAGNOSTICS".into(), message.into()));
@@ -380,7 +389,11 @@ impl State {
         Ok(json!({ "diagnostics": rows }))
     }
 
-    pub(crate) fn raise_error(&mut self, code: &str, message: &str) -> Result<(), (String, String)> {
+    pub(crate) fn raise_error(
+        &mut self,
+        code: &str,
+        message: &str,
+    ) -> Result<(), (String, String)> {
         let message = gade_index::redact_secrets(message);
         self.emit(
             "error.raised",
@@ -405,7 +418,10 @@ fn proposal_ids(rows: &[Value]) -> Vec<String> {
 }
 
 fn msg_len(msg: &Value) -> usize {
-    msg.get("content").and_then(|v| v.as_str()).map(|s| s.len()).unwrap_or(0)
+    msg.get("content")
+        .and_then(|v| v.as_str())
+        .map(|s| s.len())
+        .unwrap_or(0)
 }
 
 fn is_tool_body(msg: &Value) -> bool {

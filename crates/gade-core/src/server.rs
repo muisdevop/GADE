@@ -77,7 +77,11 @@ fn drain_watch<W: Write>(
     let Some(w) = watch else {
         return Ok(());
     };
-    while let Ok(batch) = w.rx.try_recv() {
+    // A burst of saves must not fill the pipe before the next RPC is read.
+    for _ in 0..4 {
+        let Ok(batch) = w.rx.try_recv() else {
+            break;
+        };
         for (rel, hash) in batch {
             if let Err((code, msg)) = state.note_external_change(&rel, &hash) {
                 eprintln!("gade-core: watch emit failed: {code}: {msg}");
@@ -91,19 +95,70 @@ fn drain_watch<W: Write>(
     Ok(())
 }
 
-fn maybe_start_watch(state: &State, watch: &mut Option<WatchHandle>) {
-    if watch.is_some() {
+struct WatchKick {
+    rx: mpsc::Receiver<Result<WatchHandle, String>>,
+}
+
+/// Start or replace the watcher without blocking the RPC loop.
+///
+/// `notify`'s recursive watch of a large tree (and the first flood of events)
+/// used to run on this thread, after `workspace.open` had written its reply but
+/// before the loop could read the next call. Indexing is a different thread;
+/// the watcher has to be one too (FR-INDEX-006).
+fn poll_watch(
+    state: &State,
+    watch: &mut Option<WatchHandle>,
+    watched: &mut Option<std::path::PathBuf>,
+    kick: &mut Option<WatchKick>,
+    failed: &mut bool,
+) {
+    let desired = state
+        .workspace
+        .as_ref()
+        .map(|opened| opened.ws.root().to_path_buf());
+    if watched.as_ref() != desired.as_ref() {
+        *watch = None;
+        *kick = None;
+        *watched = None;
+        *failed = false;
+    }
+    if let Some(pending) = kick.as_ref() {
+        match pending.rx.try_recv() {
+            Ok(Ok(handle)) => {
+                *watch = Some(handle);
+                *kick = None;
+            }
+            Ok(Err(err)) => {
+                eprintln!("gade-core: watcher failed: {err}");
+                *kick = None;
+                *failed = true;
+            }
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                *kick = None;
+                *failed = true;
+            }
+        }
+    }
+    if watch.is_some() || kick.is_some() || *failed {
         return;
     }
-    let Some(opened) = state.workspace.as_ref() else {
+    let Some(root) = desired else {
         return;
     };
-    let root = opened.ws.root().to_path_buf();
-    let excludes = opened.db.excludes().unwrap_or_default();
-    match watch::start_watching(root, excludes) {
-        Ok(h) => *watch = Some(h),
-        Err(e) => eprintln!("gade-core: watcher failed: {e}"),
-    }
+    let excludes = state
+        .workspace
+        .as_ref()
+        .and_then(|opened| opened.db.excludes().ok())
+        .unwrap_or_default();
+    let (tx, rx) = mpsc::channel();
+    let spawn_root = root.clone();
+    thread::spawn(move || {
+        let result = watch::start_watching(spawn_root, excludes).map_err(|err| err.to_string());
+        let _ = tx.send(result);
+    });
+    *watched = Some(root);
+    *kick = Some(WatchKick { rx });
 }
 
 fn is_interrupt_method(method: &str) -> bool {
@@ -124,6 +179,9 @@ pub fn run_pipe_session(pipe_name: &str) -> io::Result<()> {
     let mut state = State::new();
     let cancel = state.cancel_flag();
     let mut watch: Option<WatchHandle> = None;
+    let mut watched: Option<std::path::PathBuf> = None;
+    let mut watch_kick: Option<WatchKick> = None;
+    let mut watch_failed = false;
 
     let (tx, rx) = mpsc::sync_channel::<String>(64);
     let writer_r = Arc::clone(&writer);
@@ -186,6 +244,13 @@ pub fn run_pipe_session(pipe_name: &str) -> io::Result<()> {
     });
 
     loop {
+        poll_watch(
+            &state,
+            &mut watch,
+            &mut watched,
+            &mut watch_kick,
+            &mut watch_failed,
+        );
         {
             let mut out = writer
                 .lock()
@@ -195,12 +260,20 @@ pub fn run_pipe_session(pipe_name: &str) -> io::Result<()> {
 
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(line) => {
-                let mut out = writer
-                    .lock()
-                    .map_err(|_| io::Error::other("writer lock poisoned"))?;
-                handle_line(&mut state, &line, &mut *out)?;
-                maybe_start_watch(&state, &mut watch);
-                drain_watch(&mut state, &watch, &mut *out)?;
+                {
+                    let mut out = writer
+                        .lock()
+                        .map_err(|_| io::Error::other("writer lock poisoned"))?;
+                    // Reply is on the pipe before we even ask the watcher to start.
+                    handle_line(&mut state, &line, &mut *out)?;
+                }
+                poll_watch(
+                    &state,
+                    &mut watch,
+                    &mut watched,
+                    &mut watch_kick,
+                    &mut watch_failed,
+                );
             }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,

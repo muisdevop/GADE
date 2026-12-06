@@ -43,9 +43,7 @@ mod win {
         }
 
         pub fn assign_pid(&self, pid: u32) -> Result<(), String> {
-            let proc = unsafe {
-                OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid)
-            };
+            let proc = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
             if proc.is_null() || proc == INVALID_HANDLE_VALUE {
                 return Err(format!(
                     "OpenProcess failed: {}",

@@ -23,8 +23,8 @@ pub fn open_connection(path: &Path) -> Result<Connection, Fault> {
             )
         })?;
     }
-    let conn = Connection::open(path)
-        .map_err(|e| ("IO".to_string(), format!("open database: {e}")))?;
+    let conn =
+        Connection::open(path).map_err(|e| ("IO".to_string(), format!("open database: {e}")))?;
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
