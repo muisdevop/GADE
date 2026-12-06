@@ -510,7 +510,6 @@ impl State {
                 "default": self.global.default_provider()?,
             })),
             "providers.key_status" => self.provider_key_status(&params),
-            "providers.key_status" => self.provider_key_status(&params),
             "providers.set_default" => {
                 let id = required_str(&params, "id")?;
                 if self.global.get_provider_config(&id)?.is_none() {
@@ -1955,52 +1954,6 @@ impl State {
         }
     }
 
-    fn provider_key_status(&self, params: &Value) -> Result<Value, (String, String)> {
-        let id = optional_str(params, "id").unwrap_or_else(|| "qwencloud".into());
-        let secret_name = if let Some(cfg) = self.global.get_provider_config(&id)? {
-            cfg["secret_name"]
-                .as_str()
-                .unwrap_or("")
-                .to_string()
-        } else {
-            providers::builtins()
-                .into_iter()
-                .find(|b| b["id"].as_str() == Some(id.as_str()))
-                .and_then(|b| b["secret_name"].as_str().map(str::to_string))
-                .unwrap_or_default()
-        };
-        if secret_name.is_empty() {
-            return Ok(json!({ "id": id, "present": false, "usable": false }));
-        }
-        match gade_platform::secrets::get(&secret_name) {
-            Ok(None) => Ok(json!({
-                "id": id,
-                "secret_name": secret_name,
-                "present": false,
-                "usable": false,
-            })),
-            Ok(Some(key)) => {
-                if let Some(fault) = gade_platform::secrets::key_fault(&key) {
-                    Ok(json!({
-                        "id": id,
-                        "secret_name": secret_name,
-                        "present": true,
-                        "usable": false,
-                        "fault": fault,
-                    }))
-                } else {
-                    Ok(json!({
-                        "id": id,
-                        "secret_name": secret_name,
-                        "present": true,
-                        "usable": true,
-                    }))
-                }
-            }
-            Err(e) => Err(("SECRETS".into(), e)),
-        }
-    }
-
     fn workspace(&self) -> Result<&OpenedWorkspace, (String, String)> {
         self.workspace
             .as_ref()
@@ -2061,28 +2014,6 @@ fn diag_note(diags: &[Value]) -> String {
         out.push_str(&format!(" {line}: {message};"));
     }
     out
-}
-
-fn reject_stored_api_key(api_key: &str) -> Result<(), (String, String)> {
-    if gade_platform::secrets::looks_like_error_secret(api_key) {
-        return Err((
-            "BAD_KEY".into(),
-            gade_platform::secrets::BAD_API_KEY_MESSAGE.into(),
-        ));
-    }
-    Ok(())
-}
-
-fn reject_new_api_key(api_key: &str) -> Result<&str, (String, String)> {
-    let api_key = api_key.trim();
-    if api_key.is_empty() {
-        return Err((
-            "BAD_KEY".into(),
-            "API key is empty. Paste the real Qwen Token Plan key and click Save Qwen.".into(),
-        ));
-    }
-    reject_stored_api_key(api_key)?;
-    Ok(api_key)
 }
 
 fn reject_stored_api_key(api_key: &str) -> Result<(), (String, String)> {
