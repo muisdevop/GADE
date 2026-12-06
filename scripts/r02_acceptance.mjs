@@ -38,6 +38,7 @@ if (
 }
 
 await retrievalFixture();
+await resumeNoDoubleApply();
 
 await new Promise((resolve, reject) => {
   const child = spawn(evalBin, ["--engine", "qwencloud", "--out", liveOut, "--limit", "1"], {
@@ -119,6 +120,85 @@ async function retrievalFixture() {
     }
   } catch (err) {
     console.error("R0.2 FAIL: retrieval fixture", err);
+    process.exit(1);
+  } finally {
+    child.kill();
+  }
+}
+
+async function resumeNoDoubleApply() {
+  const core = path.join(root, "target/debug/gade-core.exe");
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), "gade-r02-resume-"));
+  fs.mkdirSync(path.join(ws, "src"), { recursive: true });
+  const original = "fn main() {}\n";
+  fs.writeFileSync(path.join(ws, "src/main.rs"), original);
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "gade-r02-resume-data-"));
+  const child = spawn(core, [], {
+    env: { ...process.env, GADE_DATA_DIR: dataDir },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let buf = "";
+  const pending = new Map();
+  child.stdout.on("data", (d) => {
+    buf += d.toString();
+    let idx;
+    while ((idx = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (typeof msg.ok === "boolean" && pending.has(msg.id)) {
+        pending.get(msg.id)(msg);
+        pending.delete(msg.id);
+      }
+    }
+  });
+  let next = 1;
+  const call = (method, params = {}) => {
+    const id = next++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`timeout ${method}`)), 20000);
+      pending.set(id, (msg) => {
+        clearTimeout(timer);
+        resolve(msg);
+      });
+      child.stdin.write(JSON.stringify({ id, method, params }) + "\n");
+    });
+  };
+  try {
+    const opened = await call("workspace.open", { path: ws.replace(/\\/g, "/") });
+    if (!opened.ok) throw new Error(`open ${JSON.stringify(opened)}`);
+    const mode = await call("mode.set", { mode: "review", confirm: true });
+    if (!mode.ok) throw new Error(`mode ${JSON.stringify(mode)}`);
+    const proposed = await call("agent.send", {
+      text: JSON.stringify({
+        tool: "propose",
+        path: "src/main.rs",
+        content: "fn main() { applied_twice }\n",
+      }),
+    });
+    if (!proposed.ok) throw new Error(`propose ${JSON.stringify(proposed)}`);
+    const snap = await call("session.snapshot", {});
+    if (!snap.ok) throw new Error(`snapshot ${JSON.stringify(snap)}`);
+    const first = await call("session.restore", {});
+    const second = await call("session.restore", {});
+    if (!first.ok || !second.ok) throw new Error("restore failed");
+    const listed = await call("proposal.list", { status: "pending" });
+    const n = listed.result?.proposals?.length ?? 0;
+    if (!listed.ok || n !== 1) {
+      throw new Error(`proposal applied or duplicated on resume: ${n}`);
+    }
+    const disk = fs.readFileSync(path.join(ws, "src/main.rs"), "utf8");
+    if (disk !== original) {
+      throw new Error(`resume wrote the file: ${JSON.stringify(disk)}`);
+    }
+  } catch (err) {
+    console.error("R0.2 FAIL: resume no-double-apply", err);
     process.exit(1);
   } finally {
     child.kill();

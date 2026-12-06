@@ -51,6 +51,26 @@ competence score. Live runs record `agent` separately. Acceptance:
 | `@tauri-apps/api`, `@tauri-apps/plugin-dialog` | Typed bridge to the commands above. |
 | `vite`, `@vitejs/plugin-react`, `typescript` | Build only. Nothing here reaches the release artifact. |
 
+## R0.3 foundations (not the full release)
+
+Direct remains the only execution tier that runs a command. `exec.tier` reports
+`sandboxed_available: false` and `sandboxed_status: "upcoming"`. The hook is
+`gade_platform::sandbox::launch_sandboxed`, which returns an error and does not
+start a process. Windows AppContainer is documented in `docs/r03-sandbox.md`.
+A Job Object is process-tree kill, not a filesystem or network sandbox.
+
+Deny rules for secret paths (`.env`, `*.pem`, `.ssh/`, `.aws/`, private key
+names) and destructive git (`reset --hard`, `clean`, force-push) are checked
+before the mode allow/ask table, including Full access. A multi-file proposal
+that includes one denied path writes nothing.
+
+One checkout has one write lease. `session.create` opens a second session that
+does not receive it; `file.write` with that session id returns `NO_LEASE`.
+
+An ACP / engine trait is not in this pass. The eval binary already splits
+`harness_oracle` (stub) from `agent` (live Qwen). A shared engine trait can
+wait until a second live engine needs it.
+
 ## Not used, and why
 
 - **Electron** — bundles Chromium and Node; violates D-03.

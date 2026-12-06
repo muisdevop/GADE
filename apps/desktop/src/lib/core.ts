@@ -40,7 +40,32 @@ export function faultText(e: unknown): string {
 type IpcInvoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
 const MISSING_IPC =
-  "Tauri IPC is not available in this page, so commands cannot run. Start GADE with `npm run tauri -- dev` — opening the Vite URL in a browser has no invoke bridge.";
+  "The desktop bridge is not available. Use the GADE desktop window. A browser tab pointed at the Vite dev server cannot run commands or save keys.";
+
+/** True when a pasted value is bridge/error text rather than an API token. */
+export function faultyKeyReason(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const upper = trimmed.toUpperCase();
+  if (upper.includes("NO_IPC")) return "NO_IPC";
+  if (upper.includes("TAURI IPC") || upper.includes("INVOKE BRIDGE") || upper.includes("__TAURI")) {
+    return "Tauri IPC";
+  }
+  if (
+    upper.includes("CORE CALL FAILED") ||
+    upper.includes("PROVIDER HTTP ERROR") ||
+    upper.includes("INVALID HEADER") ||
+    upper.startsWith("SECRETS:") ||
+    upper.startsWith("BAD_KEY:")
+  ) {
+    return "error text";
+  }
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 33 || code > 126) return "error text";
+  }
+  return null;
+}
 
 function missingIpc(): CoreFault {
   return new CoreFault("NO_IPC", MISSING_IPC);
