@@ -242,6 +242,10 @@ export default function App() {
   const [agentOpen, setAgentOpen] = useState(true);
   const [coreDown, setCoreDown] = useState(false);
   const [execTier, setExecTier] = useState("direct");
+  const [worktrees, setWorktrees] = useState<{ path: string; branch?: string }[]>([]);
+  const [boundWorktree, setBoundWorktree] = useState("");
+  const [agentSession, setAgentSession] = useState("");
+  const [wtName, setWtName] = useState("");
   const [termInput, setTermInput] = useState("");
   const [termOut, setTermOut] = useState("");
   const [dock, setDock] = useState<DockTab | null>(null);
@@ -752,6 +756,9 @@ export default function App() {
         links?: { kind: string; path?: string; tool?: string; id?: string }[];
       }>("agent.send", {
         text,
+        ...(boundWorktree
+          ? { worktree: boundWorktree, session: agentSession || undefined }
+          : {}),
       });
       setChat((prev) => {
         const next = [...prev];
@@ -790,7 +797,7 @@ export default function App() {
       }
       report(e);
     }
-  }, [chatInput, refreshApprovals, refreshProposals, report]);
+  }, [agentSession, boundWorktree, chatInput, refreshApprovals, refreshProposals, report]);
 
   const runTerminal = useCallback(async () => {
     const command = termInput.trim();
@@ -1193,16 +1200,93 @@ export default function App() {
     }
   }, [report, root]);
 
+  const loadWorktrees = useCallback(async () => {
+    if (!root) return;
+    try {
+      const res = await call<{ worktrees?: { path: string; branch?: string }[] }>("git.worktree.list");
+      setWorktrees(res.worktrees ?? []);
+    } catch (e) {
+      report(e);
+    }
+  }, [report, root]);
+
+  const bindWorktree = useCallback(
+    async (path: string) => {
+      if (!path) {
+        setBoundWorktree("");
+        setAgentSession("");
+        setStatus({ kind: "ok", text: "Agent is on the workspace" });
+        return;
+      }
+      try {
+        const created = await call<{ session: string }>("session.create", {
+          kind: "agent",
+          worktree: path,
+        });
+        await call("session.bind", { session: created.session, worktree: path });
+        setAgentSession(created.session);
+        setBoundWorktree(path);
+        setStatus({ kind: "ok", text: "Agent session bound to worktree" });
+      } catch (e) {
+        report(e);
+      }
+    },
+    [report],
+  );
+
+  const addWorktree = useCallback(async () => {
+    const name = wtName.trim();
+    if (!name || !root) return;
+    try {
+      const added = await call<{ path: string }>("git.worktree.add", { name });
+      setWtName("");
+      await loadWorktrees();
+      await bindWorktree(added.path);
+    } catch (e) {
+      report(e);
+    }
+  }, [bindWorktree, loadWorktrees, root, wtName]);
+
+  const removeWorktree = useCallback(
+    async (path: string) => {
+      try {
+        await call("git.worktree.remove", { path, force: false });
+        if (boundWorktree === path) {
+          setBoundWorktree("");
+          setAgentSession("");
+        }
+        await loadWorktrees();
+        setStatus({ kind: "ok", text: "Worktree removed" });
+      } catch (e) {
+        report(e);
+      }
+    },
+    [boundWorktree, loadWorktrees, report],
+  );
+
   const toggleDock = useCallback(
     (tab: DockTab) => {
       const opening = dock !== tab;
       setDock(opening ? tab : null);
       if (!opening) return;
       if (tab === "problems") void loadProblems();
-      if (tab === "git") void loadGit();
+      if (tab === "git") {
+        void loadGit();
+        void loadWorktrees();
+      }
     },
-    [dock, loadGit, loadProblems],
+    [dock, loadGit, loadProblems, loadWorktrees],
   );
+
+  useEffect(() => {
+    if (!root) {
+      setWorktrees([]);
+      setBoundWorktree("");
+      setAgentSession("");
+      return;
+    }
+    void loadWorktrees();
+  }, [loadWorktrees, root]);
 
   const jumpTo = useCallback(
     (path: string, line: number, column = 1) => {
@@ -1328,8 +1412,26 @@ export default function App() {
   const pickedHunk = pickedHunks.find((h) => h.index === reviewPick?.hunk) ?? pickedHunks[0] ?? null;
   const pickedHunkPos = pickedHunk ? pickedHunks.findIndex((h) => h.index === pickedHunk.index) : -1;
 
+  const phaseLabel =
+    agentPhase === "running"
+      ? "Running"
+      : agentPhase === "paused"
+        ? "Paused"
+        : agentPhase === "waiting"
+          ? "Waiting"
+          : "Idle";
+  const managedWorktrees = worktrees.filter((row) => row.path.replace(/\\/g, "/").includes("/.gade/worktrees/"));
+
   return (
     <div className={`app${agentOpen ? " with-agent" : ""}`}>
+      <header className="topbar">
+        <span className="mark">GADE</span>
+        <span className="top-context">{root ? baseName(root) : "No workspace"}</span>
+        <span className="top-spacer" />
+        <span className="top-context">
+          {boundWorktree ? `worktree ${baseName(boundWorktree)}` : "main checkout"}
+        </span>
+      </header>
       <aside className="sidebar">
         <div className="sidebar-head">
           <button onClick={() => void openFolder()}>Open</button>
@@ -1345,8 +1447,9 @@ export default function App() {
         </div>
         <div className="tree" ref={treeRef}>
           {root === null ? (
-            <div className="empty">
-              <p>No workspace open.</p>
+            <div className="empty-state">
+              <span className="empty-title">Open a workspace</span>
+              <p>The editor stays in the center. Ctrl+O picks a folder.</p>
               {recent.length > 0 && (
                 <ul className="recent">
                   {recent.map((p) => (
@@ -1572,9 +1675,9 @@ export default function App() {
               />
             </Suspense>
           ) : (
-            <div className="placeholder">
-              <p>Open a folder, then pick a file.</p>
-              <p className="muted">Tabs, drafts, and search stay with the file.</p>
+            <div className="placeholder empty-state">
+              <span className="empty-title">Nothing open</span>
+              <p>Pick a file from the sidebar. Search and drafts stay with that file.</p>
             </div>
           )}
         </div>
@@ -1670,7 +1773,10 @@ export default function App() {
             <div className="dock-body" role="tabpanel">
               {dock === "review" &&
                 (proposals.length === 0 ? (
-                  <div className="empty">No pending proposals.</div>
+                  <div className="empty-state">
+                    <span className="empty-title">Review is clear</span>
+                    <p>Proposals land here. One file, one hunk, the real lines.</p>
+                  </div>
                 ) : (
                   <>
                     {proposals.map((p) => {
@@ -1795,7 +1901,10 @@ export default function App() {
                     </button>
                   </div>
                   {problems.length === 0 ? (
-                    <div className="problem-row">No diagnostics.</div>
+                    <div className="empty-state">
+                      <span className="empty-title">No problems</span>
+                      <p>Diagnostics from the last check show up in this dock.</p>
+                    </div>
                   ) : (
                     problems.map((p, i) => (
                       <button
@@ -1818,7 +1927,7 @@ export default function App() {
                       ×
                     </button>
                   </div>
-                  <pre className="term-out">{termOut || "Commands run with timeout and output ceiling."}</pre>
+                  <pre className="term-out">{termOut || "Direct tier. Commands time out and the output is capped."}</pre>
                   <div className="term-input">
                     <input
                       value={termInput}
@@ -1840,6 +1949,38 @@ export default function App() {
               )}
               {dock === "git" && (
                 <div className="git-panel">
+                  <div className="wt-row">
+                    <input
+                      className="wt-name"
+                      value={wtName}
+                      onChange={(e) => setWtName(e.target.value)}
+                      placeholder="worktree name"
+                      aria-label="Worktree name"
+                      disabled={!root}
+                    />
+                    <button type="button" disabled={!root || !wtName.trim()} onClick={() => void addWorktree()}>
+                      Add worktree
+                    </button>
+                  </div>
+                  {managedWorktrees.length === 0 ? (
+                    <div className="empty">No agent worktrees under .gade/worktrees.</div>
+                  ) : (
+                    <div className="wt-list">
+                      {managedWorktrees.map((row) => (
+                        <div key={row.path} className="wt-item">
+                          <span title={row.path}>
+                            {row.branch || baseName(row.path)} · {baseName(row.path)}
+                          </span>
+                          <button type="button" onClick={() => void bindWorktree(row.path)}>
+                            Bind
+                          </button>
+                          <button type="button" onClick={() => void removeWorktree(row.path)}>
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <div className="git-head">
                     <span>
                       {gitInfo?.repo
@@ -1999,14 +2140,37 @@ export default function App() {
       {agentOpen && (
         <aside className="agent">
           <div className="agent-head">
-            <span>Agent</span>
-            <button onClick={() => setAgentOpen(false)}>×</button>
+            <span className="agent-title">Agent</span>
+            <span className={`phase phase-${agentPhase}`}>{phaseLabel}</span>
+            <select
+              className="wt-select"
+              aria-label="Agent worktree"
+              value={boundWorktree}
+              onChange={(e) => void bindWorktree(e.target.value)}
+              disabled={!root}
+            >
+              <option value="">Main checkout</option>
+              {managedWorktrees.map((row) => (
+                <option key={row.path} value={row.path}>
+                  {row.branch || baseName(row.path)}
+                </option>
+              ))}
+            </select>
+            <button type="button" onClick={() => setAgentOpen(false)} aria-label="Close agent">
+              ×
+            </button>
           </div>
           <div className="agent-msgs">
+            {chat.length === 0 && (
+              <div className="empty-state">
+                <span className="empty-title">No turn yet</span>
+                <p>Ask for a change, or send a stub command. Stop is the primary control while a turn is running.</p>
+              </div>
+            )}
             {chat.map((m, i) => (
-              <div key={i} className={`agent-msg ${m.role}`}>
-                <div className="agent-role">{m.role}</div>
-                <pre>{m.content}</pre>
+              <div key={i} className={`bubble bubble-${m.role}`}>
+                <div className="bubble-role">{m.role}</div>
+                <div className="bubble-body">{m.content}</div>
                 {m.meta?.links && m.meta.links.length > 0 && (
                   <div className="msg-links">
                     {m.meta.links.map((l, j) =>
@@ -2037,7 +2201,7 @@ export default function App() {
               {approvals.map((a, i) => (
                 <div
                   key={a.id}
-                  className="approval-dialog"
+                  className="approval-dialog tool-card"
                   role="alertdialog"
                   aria-labelledby={`approval-${a.id}-title`}
                   aria-describedby={`approval-${a.id}-body`}
@@ -2070,7 +2234,7 @@ export default function App() {
               ))}
             </div>
           )}
-          <div className="agent-input">
+          <div className="agent-input composer">
             <textarea
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}
@@ -2094,7 +2258,7 @@ export default function App() {
                 <>
                   <button
                     type="button"
-                    className="primary"
+                    className="primary stop"
                     disabled={!root}
                     onClick={() => void stopAgent()}
                   >
@@ -2137,7 +2301,7 @@ export default function App() {
               type="password"
               value={providerKey}
               onChange={(e) => setProviderKey(e.target.value)}
-              placeholder="Paste Qwen API key"
+              placeholder="Token Plan key (sk-sp-…)"
               aria-label="Qwen API key"
               autoComplete="off"
               spellCheck={false}
@@ -2169,7 +2333,7 @@ export default function App() {
               </button>
             </div>
             <p className="hint">
-              Save Qwen in this desktop window. It stores the key in the OS keystore and selects the Token Plan endpoint. A browser tab on the Vite server cannot save a key. If a previous save stored an error, click Clear Qwen key and paste the real key.
+              Save Qwen stores an sk-sp- Token Plan key in the OS keystore and selects the Singapore Token Plan endpoint. Pay-as-you-go keys (sk-ws- or a plain sk- prefix) and regional hosts will 401. A browser tab on the Vite server cannot save a key. If a previous save stored an error, click Clear Qwen key and paste the real key.
             </p>
           </ProviderChrome>
         </aside>
