@@ -7,6 +7,7 @@ export type SavedTask = {
 };
 
 const KEY = "gade.tasks.v1";
+const ARCHIVE_KEY = "gade.tasks.archive.v1";
 const HEAT_KEY = "gade.heatmap.v1";
 
 export function loadTasks(): SavedTask[] {
@@ -35,6 +36,36 @@ export function removeTask(id: string): SavedTask[] {
   const next = loadTasks().filter((t) => t.id !== id);
   saveTasks(next);
   return next;
+}
+
+export function loadArchived(): SavedTask[] {
+  try {
+    const raw = localStorage.getItem(ARCHIVE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as SavedTask[]) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function archiveTask(id: string): SavedTask[] {
+  const current = loadTasks();
+  const task = current.find((row) => row.id === id);
+  const next = current.filter((row) => row.id !== id);
+  saveTasks(next);
+  if (task) {
+    const archived = [task, ...loadArchived().filter((row) => row.id !== id)].slice(0, 80);
+    localStorage.setItem(ARCHIVE_KEY, JSON.stringify(archived));
+  }
+  return next;
+}
+
+export function restoreArchived(id: string): SavedTask[] {
+  const task = loadArchived().find((row) => row.id === id);
+  const archived = loadArchived().filter((row) => row.id !== id);
+  localStorage.setItem(ARCHIVE_KEY, JSON.stringify(archived));
+  if (!task) return loadTasks();
+  return upsertTask({ ...task, updatedAt: Date.now() });
 }
 
 /** Mark today as active in a GitHub-style heatmap (local only). */

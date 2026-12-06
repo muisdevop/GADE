@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { call } from "./lib/core";
+import { loadArchived, loadTasks, restoreArchived, type SavedTask } from "./taskStore";
 
 export const SETTINGS_NAV = [
   { group: "Account", items: ["Profile", "General", "My Attention", "Keyboard shortcuts", "Appearance", "Voice", "Desktop pet", "Data import"] },
@@ -53,6 +54,7 @@ function ToggleRow({ item }: { item: Toggle }) {
         onChange={(e) => {
           setOn(e.target.checked);
           localStorage.setItem(`gade.set.${item.id}`, e.target.checked ? "1" : "0");
+          window.dispatchEvent(new Event("gade-settings"));
         }}
       />
     </label>
@@ -210,6 +212,217 @@ export function AutomationsView({ onRun }: { onRun: (prompt: string) => void }) 
   );
 }
 
+function ProfilePanel() {
+  const [name, setName] = useState(() => localStorage.getItem("gade.profile.name") ?? "");
+  return (
+    <div className="set-card">
+      <label className="field">
+        Display name
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" />
+      </label>
+      <button type="button" className="primary" onClick={() => { localStorage.setItem("gade.profile.name", name.trim()); window.dispatchEvent(new Event("gade-settings")); }}>Save</button>
+    </div>
+  );
+}
+
+function AttentionPanel() {
+  const [rows, setRows] = useState<{ id: string; tool?: string; risk?: string; status?: string }[]>([]);
+  const [note, setNote] = useState("");
+  useEffect(() => {
+    void call<{ approvals?: { id: string; tool?: string; risk?: string; status?: string }[] }>("approval.list", { status: "pending" })
+      .then((res) => setRows(res.approvals ?? []))
+      .catch((e) => setNote(String(e)));
+  }, []);
+  return (
+    <div className="set-card">
+      {rows.length === 0 ? <p className="muted">No pending approvals.</p> : rows.map((row) => <div key={row.id} className="insp-row">{row.tool} · {row.risk}</div>)}
+      {note && <p className="muted">{note}</p>}
+    </div>
+  );
+}
+
+function VoicePanel() {
+  const [heard, setHeard] = useState("");
+  return (
+    <div className="set-card">
+      <ToggleRow item={{ id: "voice", label: "Voice input", hint: "The composer mic uses the webview speech recognizer when this is on.", defaultOn: true }} />
+      <button type="button" onClick={() => {
+        const SR = (window as unknown as { webkitSpeechRecognition?: new () => { start: () => void; onresult: ((ev: { results: { [i: number]: { [j: number]: { transcript: string } } } }) => void) | null; onerror: (() => void) | null } }).webkitSpeechRecognition;
+        if (!SR) { setHeard("Speech recognition is not available in this webview."); return; }
+        const rec = new SR();
+        rec.onresult = (ev) => setHeard(ev.results[0]?.[0]?.transcript ?? "");
+        rec.onerror = () => setHeard("Voice input failed.");
+        rec.start();
+        setHeard("Listening…");
+      }}>Test microphone</button>
+      {heard && <p className="muted">{heard}</p>}
+    </div>
+  );
+}
+
+function DataImportPanel() {
+  const [note, setNote] = useState("");
+  const snapshot = () => ({
+    tasks: loadTasks(),
+    archived: loadArchived(),
+    automations: loadAutomations(),
+    actions: loadActions(),
+    profile: localStorage.getItem("gade.profile.name") ?? "",
+  });
+  return (
+    <div className="set-card">
+      <p className="muted">Export or restore tasks, automations, actions, and your display name. Keys stay in the OS keystore.</p>
+      <button type="button" onClick={() => {
+        const blob = new Blob([JSON.stringify(snapshot(), null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "gade-data.json";
+        a.click();
+        URL.revokeObjectURL(url);
+      }}>Export</button>
+      <input type="file" accept="application/json" onChange={(e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        void file.text().then((text) => {
+          const data = JSON.parse(text) as { tasks?: SavedTask[]; archived?: SavedTask[]; automations?: Automation[]; actions?: QuickAction[]; profile?: string };
+          if (data.tasks) localStorage.setItem("gade.tasks.v1", JSON.stringify(data.tasks));
+          if (data.archived) localStorage.setItem("gade.tasks.archive.v1", JSON.stringify(data.archived));
+          if (data.automations) saveAutomations(data.automations);
+          if (data.actions) saveActions(data.actions);
+          if (typeof data.profile === "string") localStorage.setItem("gade.profile.name", data.profile);
+          window.dispatchEvent(new Event("gade-settings"));
+          setNote("Imported. Reopen Home to see tasks.");
+        }).catch(() => setNote("That file is not a GADE export."));
+      }} />
+      {note && <p className="muted">{note}</p>}
+    </div>
+  );
+}
+
+function RuntimePanel() {
+  const [text, setText] = useState("Loading…");
+  useEffect(() => {
+    void Promise.all([call("mode.get"), call("exec.tier")])
+      .then(([mode, tier]) => setText(`${JSON.stringify(mode, null, 2)}\n\n${JSON.stringify(tier, null, 2)}`))
+      .catch((e) => setText(String(e)));
+  }, []);
+  return <div className="set-card"><pre className="approval-body">{text}</pre></div>;
+}
+
+function NetworkPanel({ cloud = false }: { cloud?: boolean }) {
+  const [text, setText] = useState("Loading…");
+  useEffect(() => {
+    void call<{ default?: string | null; configured?: { id?: string; endpoint?: string; model?: string }[] }>("providers.list")
+      .then((res) => {
+        const lines = (res.configured ?? []).map((row) => `${row.id} · ${row.model} · ${row.endpoint}`);
+        setText([cloud ? "Model hosts. These are not cloud computers." : `Default · ${res.default ?? "none"}`, ...lines].join("\n"));
+      })
+      .catch((e) => setText(String(e)));
+  }, [cloud]);
+  return <div className="set-card"><pre className="approval-body">{text}</pre></div>;
+}
+
+function ToolsPanel({ title }: { title: string }) {
+  const [rows, setRows] = useState<{ name: string; risk: string; desc: string }[]>([]);
+  useEffect(() => {
+    void call<{ tools?: { name: string; risk: string; desc: string }[] }>("tools.list")
+      .then((res) => setRows(res.tools ?? []))
+      .catch(() => setRows([]));
+  }, []);
+  return (
+    <div className="set-card">
+      <p className="muted">{title}</p>
+      {rows.map((row) => <div key={row.name} className="insp-row"><code>{row.name}</code> {row.risk} · {row.desc}</div>)}
+    </div>
+  );
+}
+
+function AgentPanel() {
+  const [text, setText] = useState("Loading…");
+  useEffect(() => {
+    void call("mode.get").then((res) => setText(JSON.stringify(res, null, 2))).catch((e) => setText(String(e)));
+  }, []);
+  return <div className="set-card"><pre className="approval-body">{text}</pre></div>;
+}
+
+function TeamPanel() {
+  const [text, setText] = useState("Loading…");
+  useEffect(() => {
+    void call("acp.hello", { client: "gade-desktop", protocol: 1 })
+      .then((res) => setText(JSON.stringify(res, null, 2)))
+      .catch((e) => setText(String(e)));
+  }, []);
+  return (
+    <div className="set-card">
+      <p className="muted">One core process. The handshake lists the local stub and the Qwen engine. GADE does not start a second agent app.</p>
+      <pre className="approval-body">{text}</pre>
+    </div>
+  );
+}
+
+function HooksPanel() {
+  const [rows, setRows] = useState<{ kind?: string; summary?: string }[]>([]);
+  useEffect(() => {
+    void call<{ entries?: { kind?: string; summary?: string }[] }>("audit.list", { limit: 20 })
+      .then((res) => setRows(res.entries ?? []))
+      .catch(() => setRows([]));
+  }, []);
+  return (
+    <div className="set-card">
+      <p className="muted">Recent core audit entries. There is no separate hook process.</p>
+      {rows.length === 0 ? <p className="muted">No audit entries.</p> : rows.map((row, i) => <div key={i} className="insp-row">{row.kind} · {row.summary}</div>)}
+    </div>
+  );
+}
+
+function SecurityPanel() {
+  return (
+    <div className="set-card">
+      <p className="muted">These denies win in every mode, including Full access.</p>
+      <div className="insp-row">Secret paths: .env, .pem, .p12, .pfx, .kdbx, private keys, .ssh, .aws</div>
+      <div className="insp-row">Destructive git is denied. Status, diff, commit, fetch, pull, and push still ask or run by mode.</div>
+      <div className="insp-row">Computer use is click, type, screenshot, and an allowlisted key. Chat mode blocks it.</div>
+    </div>
+  );
+}
+
+function ArchivePanel() {
+  const [rows, setRows] = useState<SavedTask[]>(() => loadArchived());
+  return (
+    <div className="set-card">
+      {rows.length === 0 ? <p className="muted">No archived tasks.</p> : rows.map((row) => (
+        <div key={row.id} className="change-card">
+          <strong>{row.title}</strong>
+          <button type="button" onClick={() => { restoreArchived(row.id); setRows(loadArchived()); window.dispatchEvent(new Event("gade-settings")); }}>Restore</button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ExperimentsPanel() {
+  const [text, setText] = useState("Loading…");
+  useEffect(() => {
+    void call("index.status").then((res) => setText(JSON.stringify(res, null, 2))).catch((e) => setText(String(e)));
+  }, []);
+  return (
+    <div className="set-card">
+      <p className="muted">Semantic retrieve uses character n-grams when GADE_EMBEDDINGS=1 or a retrieve call passes semantic:true. A neural embedding model is not bundled.</p>
+      <pre className="approval-body">{text}</pre>
+    </div>
+  );
+}
+
+function LocalOnlyPanel({ title, body }: { title: string; body: string }) {
+  return (
+    <div className="set-card">
+      <strong>{title}</strong>
+      <p className="muted">{body}</p>
+    </div>
+  );
+}
+
 export function SettingsShell({
   onBack,
   models,
@@ -307,11 +520,28 @@ export function SettingsShell({
         {page === "Memory" && <MemoryPanel />}
         {page === "Appearance" && <div className="set-card">{appearance}</div>}
         {page === "Keyboard shortcuts" && <ShortcutPanel />}
-        {!["General", "Models", "Computer use", "Built-in browser", "Worktrees", "Workspace index", "Git", "Memory", "Appearance", "Keyboard shortcuts"].includes(page) && (
+        {page === "Profile" && <ProfilePanel />}
+        {page === "My Attention" && <AttentionPanel />}
+        {page === "Voice" && <VoicePanel />}
+        {page === "Desktop pet" && (
           <div className="set-card">
-            <p className="muted">{page} is in the shell. It uses the tools already on this machine; cloud accounts and phone pairing are not connected.</p>
+            <ToggleRow item={{ id: "desktop-pet", label: "Show status pet", hint: "A small phase chip stays on screen while GADE is open.", defaultOn: false }} />
           </div>
         )}
+        {page === "Data import" && <DataImportPanel />}
+        {page === "Task runtime" && <RuntimePanel />}
+        {page === "Network" && <NetworkPanel />}
+        {page === "Extension management" && <ToolsPanel title="Tools registered on this core" />}
+        {page === "Agent" && <AgentPanel />}
+        {page === "Agent Team" && <TeamPanel />}
+        {page === "Hooks" && <HooksPanel />}
+        {page === "Code security" && <SecurityPanel />}
+        {page === "Archived" && <ArchivePanel />}
+        {page === "Experiments" && <ExperimentsPanel />}
+        {page === "Mobile" && <LocalOnlyPanel title="Mobile" body="This build is the desktop window. Export your tasks from Data import and open them on another desktop. There is no phone client in this repo." />}
+        {page === "SSH servers" && <LocalOnlyPanel title="SSH" body="Commands run on this computer. Remote SSH workspaces are not launched from GADE." />}
+        {page === "Remote devices" && <LocalOnlyPanel title="This computer" body="Tasks run on the machine that is running this window. Pairing another device is not connected." />}
+        {page === "Cloud" && <NetworkPanel cloud />}
       </section>
     </div>
   );

@@ -2211,6 +2211,19 @@ summary:focus-visible {
   flex-direction: column;
 }
 
+.pet-pill {
+  position: fixed;
+  left: 68px;
+  bottom: 42px;
+  z-index: 12;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: var(--send);
+  color: #04140c;
+  font-size: 12px;
+  font-weight: 650;
+}
+
 .account-menu {
   position: fixed;
   left: 64px;

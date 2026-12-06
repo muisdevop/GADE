@@ -19,8 +19,8 @@ import { VirtualList } from "./lib/virtualList";
 import {
   bumpHeatmap,
   heatmapDays,
+  archiveTask,
   loadTasks,
-  removeTask,
   upsertTask,
   type SavedTask,
 } from "./taskStore";
@@ -298,6 +298,8 @@ export default function App() {
   const [forceHome, setForceHome] = useState(false);
   const [shellArea, setShellArea] = useState<ShellArea>("home");
   const [savedTasks, setSavedTasks] = useState<SavedTask[]>(() => loadTasks());
+  const [profileName, setProfileName] = useState(() => localStorage.getItem("gade.profile.name") ?? "");
+  const [petOn, setPetOn] = useState(() => localStorage.getItem("gade.set.desktop-pet") === "1");
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [heatCells, setHeatCells] = useState(() => heatmapDays());
   const [taskSearch, setTaskSearch] = useState("");
@@ -894,6 +896,16 @@ export default function App() {
     report,
     root,
   ]);
+
+  useEffect(() => {
+    const sync = () => {
+      setProfileName(localStorage.getItem("gade.profile.name") ?? "");
+      setPetOn(localStorage.getItem("gade.set.desktop-pet") === "1");
+      setSavedTasks(loadTasks());
+    };
+    window.addEventListener("gade-settings", sync);
+    return () => window.removeEventListener("gade-settings", sync);
+  }, []);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -1638,6 +1650,10 @@ export default function App() {
           className="icon-btn"
           title="Dictate"
           onClick={() => {
+            if (localStorage.getItem("gade.set.voice") === "0") {
+              setStatus({ kind: "error", text: "Voice input is off. Turn it on in Settings → Voice." });
+              return;
+            }
             const SR = (window as unknown as { webkitSpeechRecognition?: new () => {
               continuous: boolean;
               interimResults: boolean;
@@ -2074,7 +2090,7 @@ export default function App() {
 
         {(shellArea === "home" || shellArea === "task") && shellHome && (
           <div className="home">
-            <div className="home-mark">GADE</div>
+            <div className="home-mark">{profileName || "GADE"}</div>
             <h1 className="home-title">Beyond coding</h1>
             <p className="home-sub">What should we build?</p>
             <div className="home-composer">{composer}</div>
@@ -2103,7 +2119,7 @@ export default function App() {
                 type="button"
                 className="linkish"
                 onClick={() => {
-                  if (activeTaskId) setSavedTasks(removeTask(activeTaskId));
+                  if (activeTaskId) setSavedTasks(archiveTask(activeTaskId));
                   startNewTask();
                 }}
               >
@@ -2825,6 +2841,7 @@ export default function App() {
           </div>
         </div>
       )}
+      {petOn && <div className="pet-pill">{phaseLabel}</div>}
       {modeGate && (
         <div className="mode-gate" role="alertdialog" aria-labelledby="mode-gate-title">
           <div className="mode-gate-card">
