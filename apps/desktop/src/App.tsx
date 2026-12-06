@@ -271,13 +271,16 @@ export default function App() {
   const [proposalHunks, setProposalHunks] = useState<Record<string, Hunk[]>>({});
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [agentOpen, setAgentOpen] = useState(true);
-  const [rightPane, setRightPane] = useState<"review" | "files" | "editor" | null>(null);
+  const [rightPane, setRightPane] = useState<"review" | "files" | "editor" | "tools" | "browser" | null>(
+    null,
+  );
   const [forceHome, setForceHome] = useState(false);
   const [shellArea, setShellArea] = useState<ShellArea>("home");
   const [savedTasks, setSavedTasks] = useState<SavedTask[]>(() => loadTasks());
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [heatCells, setHeatCells] = useState(() => heatmapDays());
   const [taskSearch, setTaskSearch] = useState("");
+  const [modeGate, setModeGate] = useState<AutonomyMode | null>(null);
   const [coreDown, setCoreDown] = useState(false);
   const [execTier, setExecTier] = useState("direct");
   const [worktrees, setWorktrees] = useState<{ path: string; branch?: string }[]>([]);
@@ -732,35 +735,37 @@ export default function App() {
     [report, refreshProposals, refreshApprovals],
   );
 
-  const changeMode = useCallback(
-    async (next: AutonomyMode) => {
-      const rank = { chat: 0, review: 1, semi: 2, full: 3 };
+  const applyMode = useCallback(
+    async (next: AutonomyMode, opts?: { confirm?: boolean; directAck?: boolean }) => {
       try {
         const params: Record<string, unknown> = { mode: next };
-        if (rank[next] > rank[mode]) {
-          const ok = window.confirm(`Switch from ${mode} to ${next}? This is more permissive.`);
-          if (!ok) return;
-          params.confirm = true;
-        }
-        if (next === "full") {
-          const typed = window.prompt(
-            `Full access uses the Direct execution tier (unsandboxed).\nType exactly:\n${DIRECT_ACK}`,
-            "",
-          );
-          if (typed !== DIRECT_ACK) {
-            setStatus({ kind: "error", text: "Direct-tier acknowledgment required for Full access" });
-            return;
-          }
+        if (opts?.confirm) params.confirm = true;
+        if (opts?.directAck) {
           params.direct_ack = DIRECT_ACK;
           params.confirm = true;
         }
         await call("mode.set", params);
         setMode(next);
+        setModeGate(null);
+        setStatus({ kind: "ok", text: `Mode · ${next}` });
       } catch (e) {
         report(e);
       }
     },
-    [mode, report],
+    [report],
+  );
+
+  const changeMode = useCallback(
+    async (next: AutonomyMode) => {
+      const rank = { chat: 0, review: 1, semi: 2, full: 3 };
+      // Escalate → in-app gate (no browser prompt / no typing the ack sentence).
+      if (rank[next] > rank[mode] || next === "full") {
+        setModeGate(next);
+        return;
+      }
+      await applyMode(next);
+    },
+    [applyMode, mode],
   );
 
   const sendChat = useCallback(async () => {
@@ -1508,6 +1513,8 @@ export default function App() {
   void removeWorktree;
   void revertJournalPath;
   void pickedHunkPos;
+  void execTier;
+  void problems;
   const shellHome = shellArea === "home" || (forceHome && shellArea === "task" && chat.length === 0);
   const showReview = rightPane != null;
   const taskTitle =
@@ -1523,9 +1530,6 @@ export default function App() {
       t.messages.some((m) => m.content.toLowerCase().includes(q))
     );
   });
-  const tasksForWorkspace = (ws: string | null) =>
-    savedTasks.filter((t) => (ws ? t.workspace === ws : !t.workspace));
-
   const startNewTask = () => {
     setChat([]);
     setChatInput("");
@@ -1574,13 +1578,13 @@ export default function App() {
               void sendChat();
             }
           }}
-          placeholder="Everything starts from here… Describe the goal, scope, and how to verify."
-          rows={shellHome ? 3 : 3}
+          placeholder="Press and hold to dictate, or type the goal, scope, and how to verify…"
+          rows={3}
         />
         <button
           type="button"
           className="icon-btn"
-          title="Voice (browser speech)"
+          title="Dictate"
           onClick={() => {
             const SR = (window as unknown as { webkitSpeechRecognition?: new () => {
               continuous: boolean;
@@ -1626,6 +1630,7 @@ export default function App() {
       <div className="composer-meta">
         <select
           aria-label="Access mode"
+          className={`composer-chip access-chip${mode === "full" ? " full" : ""}`}
           value={mode}
           onChange={(e) => void changeMode(e.target.value as AutonomyMode)}
         >
@@ -1636,6 +1641,7 @@ export default function App() {
         </select>
         <select
           aria-label="Model"
+          className="composer-chip"
           value={providerDefault ?? ""}
           onChange={(e) => {
             const id = e.target.value;
@@ -1661,9 +1667,6 @@ export default function App() {
             </option>
           ))}
         </select>
-        <button type="button" className="composer-chip" onClick={() => void openFolder()}>
-          {root ? baseName(root) : "Select workspace"}
-        </button>
         <select
           className="composer-chip"
           aria-label="Execution location"
@@ -1678,12 +1681,6 @@ export default function App() {
             </option>
           ))}
         </select>
-        <span className="composer-chip muted-chip">This computer</span>
-        {agentPhase === "paused" && (
-          <button type="button" className="secondary" onClick={() => void pauseAgent()} disabled>
-            Paused
-          </button>
-        )}
         {agentPhase === "running" && (
           <button type="button" className="secondary" disabled={!root} onClick={() => void pauseAgent()}>
             Pause
@@ -1691,6 +1688,13 @@ export default function App() {
         )}
       </div>
     </div>
+  );
+
+  const contextPct = Math.min(
+    99,
+    Math.round(
+      (chat.reduce((n, m) => n + m.content.length, 0) + chatInput.length) / 80,
+    ),
   );
 
   return (
@@ -1746,9 +1750,9 @@ export default function App() {
         <div className="rail-spacer" />
         <button
           type="button"
-          className={`rail-btn${rightPane === "files" ? " active" : ""}`}
-          title="Files"
-          onClick={() => setRightPane((p) => (p === "files" ? null : "files"))}
+          className={`rail-btn${rightPane === "tools" || rightPane === "files" ? " active" : ""}`}
+          title="Tools"
+          onClick={() => setRightPane((p) => (p === "tools" ? null : "tools"))}
         >
           <IconFiles />
         </button>
@@ -1771,42 +1775,25 @@ export default function App() {
       </nav>
 
       <aside className="nav">
-        <div className="nav-head">
-          <button type="button" className="primary new-task" onClick={startNewTask}>
-            + New task
+        <div className="nav-actions">
+          <button type="button" onClick={startNewTask}>
+            + New Task
           </button>
-          <button type="button" className="nav-search-btn" onClick={() => setShellArea("search")}>
+          <button type="button" onClick={() => setShellArea("automations")}>
+            Automations
+          </button>
+          <button type="button" onClick={() => setShellArea("search")}>
             Search
           </button>
         </div>
-        <div className="device-row">
-          <button type="button" className="device-chip active" title="This computer">
-            This computer
-          </button>
-          <button type="button" className="device-chip" disabled title="Cloud — not wired yet">
-            Cloud
-          </button>
-        </div>
-        <div className="nav-section">Local workspaces</div>
+        <div className="nav-section">Workspaces</div>
         <div className="nav-list">
           {root ? (
-            <div className="ws-block">
-              <button type="button" className="nav-item active" onClick={() => setRightPane("files")}>
-                {baseName(root)}
-                <span className="meta">{boundWorktree ? `worktree · ${baseName(boundWorktree)}` : "Local"}</span>
-              </button>
-              {tasksForWorkspace(root).slice(0, 8).map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  className={`nav-item task-item${activeTaskId === t.id ? " active" : ""}`}
-                  onClick={() => openSavedTask(t)}
-                >
-                  {t.title}
-                  <span className="meta">{new Date(t.updatedAt).toLocaleString()}</span>
-                </button>
-              ))}
-            </div>
+            <button type="button" className="nav-item active" onClick={() => setRightPane("files")}>
+              <span className="ws-dot" aria-hidden />
+              {baseName(root)}
+              <span className="meta">{boundWorktree ? `worktree · ${baseName(boundWorktree)}` : "Local"}</span>
+            </button>
           ) : (
             <div className="empty">
               No workspace.{" "}
@@ -1819,28 +1806,32 @@ export default function App() {
             .filter((p) => p !== root)
             .slice(0, 5)
             .map((p) => (
-              <div key={p} className="ws-block">
-                <button type="button" className="nav-item" onClick={() => void openWorkspace(p)}>
-                  {baseName(p)}
-                  <span className="meta">{p}</span>
-                </button>
-                {tasksForWorkspace(p).slice(0, 3).map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    className="nav-item task-item"
-                    onClick={() => openSavedTask(t)}
-                  >
-                    {t.title}
-                  </button>
-                ))}
-              </div>
+              <button key={p} type="button" className="nav-item" onClick={() => void openWorkspace(p)}>
+                {baseName(p)}
+                <span className="meta">{p}</span>
+              </button>
             ))}
         </div>
-        <div className="nav-foot">
-          <button type="button" className="linkish" onClick={() => setShellArea("automations")}>
-            Automations
-          </button>
+        <div className="nav-section">Recent tasks</div>
+        <div className="nav-list">
+          {savedTasks.length === 0 ? (
+            <div className="empty">No tasks yet :)</div>
+          ) : (
+            savedTasks.slice(0, 12).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className={`nav-item${activeTaskId === t.id ? " active" : ""}`}
+                onClick={() => openSavedTask(t)}
+              >
+                {t.title}
+                <span className="meta">
+                  {t.workspace ? baseName(t.workspace) : "no workspace"} ·{" "}
+                  {new Date(t.updatedAt).toLocaleString()}
+                </span>
+              </button>
+            ))
+          )}
         </div>
       </aside>
 
@@ -2191,6 +2182,13 @@ export default function App() {
           <div className="review-tabs">
             <button
               type="button"
+              className={rightPane === "tools" ? "active" : ""}
+              onClick={() => setRightPane("tools")}
+            >
+              Tools
+            </button>
+            <button
+              type="button"
               className={rightPane === "review" ? "active" : ""}
               onClick={() => setRightPane("review")}
             >
@@ -2205,6 +2203,13 @@ export default function App() {
             </button>
             <button
               type="button"
+              className={rightPane === "browser" ? "active" : ""}
+              onClick={() => setRightPane("browser")}
+            >
+              Browser
+            </button>
+            <button
+              type="button"
               className={rightPane === "editor" ? "active" : ""}
               onClick={() => setRightPane("editor")}
             >
@@ -2216,9 +2221,9 @@ export default function App() {
                 type="button"
                 className="primary"
                 onClick={() => {
+                  const message = window.prompt("Commit message");
+                  if (!message?.trim()) return;
                   void (async () => {
-                    const message = window.prompt("Commit message");
-                    if (!message?.trim()) return;
                     try {
                       await call("git.commit", { message: message.trim() });
                       setStatus({ kind: "ok", text: "Committed" });
@@ -2236,6 +2241,60 @@ export default function App() {
             </button>
           </div>
           <div className="review-body">
+            {rightPane === "tools" && (
+              <div className="tools-grid">
+                <button type="button" className="tool-tile" onClick={() => setRightPane("files")}>
+                  Open workspace files
+                  <span className="meta">Ctrl+Alt+E</span>
+                </button>
+                <button type="button" className="tool-tile" onClick={startNewTask}>
+                  Open side task
+                  <span className="meta">Temporary task in this workspace</span>
+                </button>
+                <button type="button" className="tool-tile" onClick={() => setRightPane("browser")}>
+                  Open built-in browser
+                  <span className="meta">Ctrl+T</span>
+                </button>
+                <button
+                  type="button"
+                  className="tool-tile"
+                  onClick={() => {
+                    toggleDock("terminal");
+                    setStatus({ kind: "ok", text: "Terminal in More · footer" });
+                  }}
+                >
+                  Open terminal
+                  <span className="meta">Ctrl+Shift+J</span>
+                </button>
+              </div>
+            )}
+            {rightPane === "browser" && (
+              <div className="area-pane">
+                <h2 className="area-sub">Browse the web in this task</h2>
+                <p className="muted">
+                  Enter a URL or an absolute file path. Sign-in state is stored separately per device
+                  (stub — open in system browser for now).
+                </p>
+                <form
+                  className="search-bar"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const fd = new FormData(e.currentTarget);
+                    const url = String(fd.get("url") ?? "").trim();
+                    if (url) void openNewWindow().catch(() => undefined);
+                    setStatus({
+                      kind: "ok",
+                      text: url ? `Browser stub · ${url}` : "Enter a URL",
+                    });
+                  }}
+                >
+                  <input name="url" placeholder="Enter a URL, for example localhost:3000" />
+                  <button type="submit" className="primary">
+                    Open
+                  </button>
+                </form>
+              </div>
+            )}
             {rightPane === "files" && (
               <div className="sidebar" style={{ display: "flex", flex: 1, border: "none" }}>
                 <div className="sidebar-head">
@@ -2421,20 +2480,19 @@ export default function App() {
           {status.text}
         </span>
         <span className="status-meta">
+          <span className="muted">Local</span>
           <span className="status-counts">
             <span>Review {proposals.length}</span>
             <span>Attention {attentionCount}</span>
-            <span>Problems {problems.length}</span>
           </span>
           <button type="button" className="linkish" onClick={() => toggleDock("terminal")}>
             Terminal
           </button>
-          <button type="button" className="linkish" onClick={() => toggleDock("git")}>
-            Git
-          </button>
-          <span className="muted">
-            {root ? baseName(root) : "no workspace"}
-            {` · tier ${execTier}`}
+          <span className="context-meter" title="Rough context use from chat length">
+            {contextPct}%
+            <span className="bar">
+              <span style={{ width: `${contextPct}%` }} />
+            </span>
           </span>
           <details
             className="status-more"
@@ -2530,6 +2588,38 @@ export default function App() {
             >
               Take disk
             </button>
+          </div>
+        </div>
+      )}
+      {modeGate && (
+        <div className="mode-gate" role="alertdialog" aria-labelledby="mode-gate-title">
+          <div className="mode-gate-card">
+            <div id="mode-gate-title" className="mode-gate-title">
+              Switch to {modeGate === "full" ? "Full access" : modeGate}?
+            </div>
+            <p className="mode-gate-body">
+              {modeGate === "full"
+                ? "Full access runs commands on the Direct tier (unsandboxed). Tools can change files and run shell without asking again."
+                : `This is more permissive than ${mode}. Approvals and tool reach change for this session.`}
+            </p>
+            <div className="mode-gate-actions">
+              <button type="button" className="secondary" onClick={() => setModeGate(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                autoFocus
+                onClick={() =>
+                  void applyMode(modeGate, {
+                    confirm: true,
+                    directAck: modeGate === "full",
+                  })
+                }
+              >
+                Acknowledge
+              </button>
+            </div>
           </div>
         </div>
       )}
