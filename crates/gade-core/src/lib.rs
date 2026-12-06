@@ -760,6 +760,23 @@ impl State {
 
             "agent.send" => self.agent_send(params),
 
+            "computer.screenshot" | "computer.click" | "computer.type" | "computer.key" => {
+                let mode = self.workspace()?.db.mode()?;
+                let session = self.workspace()?.session_id.clone();
+                let name = match method {
+                    "computer.screenshot" => "computer_screenshot",
+                    "computer.click" => "computer_click",
+                    "computer.type" => "computer_type",
+                    "computer.key" => "computer_key",
+                    _ => unreachable!(),
+                };
+                match self.invoke_tool(&mode, &session, name, params)? {
+                    ToolOutcome::Ran(v) => Ok(v),
+                    ToolOutcome::Pending(a) => Ok(json!({ "pending_approval": a })),
+                    ToolOutcome::Denied(reason) => Err(("DENIED".into(), reason)),
+                }
+            }
+
             "agent.cancel" => {
                 self.cancelled.store(true, Ordering::SeqCst);
                 self.turn_allow.clear();
@@ -1500,6 +1517,55 @@ impl State {
         result
     }
 
+    fn run_computer(&mut self, name: &str, args: &Value) -> Result<Value, (String, String)> {
+        match name {
+            "computer_screenshot" => {
+                let root = self.workspace()?.ws.root().to_path_buf();
+                let dest = root
+                    .join(".gade")
+                    .join("computer")
+                    .join(format!("shot-{}.bmp", ulid::Ulid::new()));
+                let (width, height) = gade_platform::computer::screenshot(&dest)
+                    .map_err(|e| ("COMPUTER".into(), e))?;
+                let bytes = std::fs::read(&dest).map_err(|e| ("IO".into(), e.to_string()))?;
+                let preview = if bytes.len() <= 1_200_000 {
+                    b64(&bytes)
+                } else {
+                    String::new()
+                };
+                Ok(json!({
+                    "path": dest.to_string_lossy(),
+                    "width": width,
+                    "height": height,
+                    "preview_bmp_base64": preview,
+                }))
+            }
+            "computer_click" => {
+                let x = args
+                    .get("x")
+                    .and_then(|v| v.as_i64())
+                    .ok_or(("BAD_PARAMS".into(), "x required".into()))? as i32;
+                let y = args
+                    .get("y")
+                    .and_then(|v| v.as_i64())
+                    .ok_or(("BAD_PARAMS".into(), "y required".into()))? as i32;
+                gade_platform::computer::click(x, y).map_err(|e| ("COMPUTER".into(), e))?;
+                Ok(json!({ "clicked": true, "x": x, "y": y }))
+            }
+            "computer_type" => {
+                let text = required_str(args, "text")?;
+                gade_platform::computer::type_text(&text).map_err(|e| ("COMPUTER".into(), e))?;
+                Ok(json!({ "typed": text.chars().count() }))
+            }
+            "computer_key" => {
+                let key = required_str(args, "key")?;
+                gade_platform::computer::press_key(&key).map_err(|e| ("COMPUTER".into(), e))?;
+                Ok(json!({ "key": key }))
+            }
+            other => Err(("NO_TOOL".into(), format!("unknown computer tool {other}"))),
+        }
+    }
+
     fn run_tool_body(
         &mut self,
         mode: &str,
@@ -1617,6 +1683,12 @@ impl State {
             }
             "propose_edit" => {
                 json!({ "error": "use agent.send with propose; propose_edit is registered for catalog parity" })
+            }
+            "computer_screenshot" | "computer_click" | "computer_type" | "computer_key" => {
+                if mode == "chat" {
+                    return Err(("DENIED".into(), "computer use denied in chat".into()));
+                }
+                self.run_computer(name, &args)?
             }
             other => return Err(("NO_TOOL".into(), format!("unknown tool {other}"))),
         };
@@ -2210,6 +2282,35 @@ fn reject_new_api_key(api_key: &str) -> Result<&str, (String, String)> {
     }
     reject_stored_api_key(api_key)?;
     Ok(api_key)
+}
+
+fn b64(bytes: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    let mut i = 0;
+    while i + 3 <= bytes.len() {
+        let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8) | bytes[i + 2] as u32;
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(T[((n >> 6) & 63) as usize] as char);
+        out.push(T[(n & 63) as usize] as char);
+        i += 3;
+    }
+    let rest = bytes.len() - i;
+    if rest == 1 {
+        let n = (bytes[i] as u32) << 16;
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push('=');
+        out.push('=');
+    } else if rest == 2 {
+        let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8);
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(T[((n >> 6) & 63) as usize] as char);
+        out.push('=');
+    }
+    out
 }
 
 fn required_str(params: &Value, key: &str) -> Result<String, (String, String)> {
@@ -2978,13 +3079,28 @@ mod tests {
     }
 
     #[test]
-    fn tools_catalog_has_eight() {
+    fn tools_catalog_has_twelve() {
         let g = lock_env();
         let (mut st, _dir) = open("tools", &g);
         let resp = st.dispatch(req(2, "tools.list", json!({})));
         assert!(resp.ok);
         let tools = resp.result.unwrap()["tools"].as_array().unwrap().clone();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 12);
+        assert!(tools.iter().any(|t| t["name"] == "computer_click"));
+    }
+
+    #[test]
+    fn computer_click_is_denied_in_chat() {
+        let g = lock_env();
+        let (mut st, _dir) = open("computer-chat", &g);
+        let resp = st.dispatch(req(
+            2,
+            "agent.send",
+            json!({ "text": "{\"tool\":\"computer_click\",\"x\":1,\"y\":1}" }),
+        ));
+        assert!(resp.ok, "{:?}", resp.error);
+        let body = resp.result.unwrap();
+        assert_eq!(body["tool"]["denied"], true);
     }
 
     #[test]

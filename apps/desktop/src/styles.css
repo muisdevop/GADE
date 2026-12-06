@@ -2146,6 +2146,12 @@ summary:focus-visible {
   background: white;
 }
 
+.shot {
+  max-width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+}
+
 .pop {
   position: relative;
 }

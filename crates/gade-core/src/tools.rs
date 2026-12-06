@@ -44,13 +44,18 @@ pub fn catalog() -> Value {
         {"name": "git_status", "risk": "R2", "desc": "Structured git status"},
         {"name": "git_diff", "risk": "R2", "desc": "Structured git diff"},
         {"name": "memory_get", "risk": "R1", "desc": "Read project memory (.gade/memory.md)"},
+        {"name": "computer_screenshot", "risk": "R2", "desc": "Capture the primary screen into .gade/computer"},
+        {"name": "computer_click", "risk": "R2", "desc": "Left-click a point on the primary screen"},
+        {"name": "computer_type", "risk": "R2", "desc": "Type text into the focused window"},
+        {"name": "computer_key", "risk": "R2", "desc": "Press one allowlisted key"},
     ])
 }
 
 pub fn tool_risk(name: &str) -> Option<Risk> {
     match name {
         "read_file" | "list_dir" | "search" | "propose_edit" | "memory_get" => Some(Risk::R1),
-        "exec" | "git_status" | "git_diff" => Some(Risk::R2),
+        "exec" | "git_status" | "git_diff" | "computer_screenshot" | "computer_click"
+        | "computer_type" | "computer_key" => Some(Risk::R2),
         _ => None,
     }
 }

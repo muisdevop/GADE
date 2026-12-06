@@ -283,9 +283,13 @@ export default function App() {
   const [proposalHunks, setProposalHunks] = useState<Record<string, Hunk[]>>({});
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [agentOpen, setAgentOpen] = useState(true);
-  const [rightPane, setRightPane] = useState<"review" | "files" | "editor" | "tools" | "browser" | null>(
-    null,
-  );
+  const [rightPane, setRightPane] = useState<
+    "review" | "files" | "editor" | "tools" | "browser" | "computer" | null
+  >(null);
+  const [shot, setShot] = useState<string | null>(null);
+  const [clickX, setClickX] = useState("200");
+  const [clickY, setClickY] = useState("200");
+  const [typeText, setTypeText] = useState("");
   const [forceHome, setForceHome] = useState(false);
   const [shellArea, setShellArea] = useState<ShellArea>("home");
   const [savedTasks, setSavedTasks] = useState<SavedTask[]>(() => loadTasks());
@@ -2273,6 +2277,10 @@ export default function App() {
                   Open built-in browser
                   <span className="meta">Ctrl+T</span>
                 </button>
+                <button type="button" className="tool-tile" onClick={() => setRightPane("computer")}>
+                  Computer use
+                  <span className="meta">Screenshot, click, type — asks unless Full access</span>
+                </button>
                 <button
                   type="button"
                   className="tool-tile"
@@ -2287,6 +2295,110 @@ export default function App() {
               </div>
             )}
             {rightPane === "browser" && <TaskBrowser />}
+            {rightPane === "computer" && (
+              <div className="area-pane">
+                <h2 className="area-sub">Computer use</h2>
+                <p className="muted">
+                  Acts on this PC. Chat blocks it. Ask every time shows Acknowledge. Full access runs after you already acknowledged the mode.
+                </p>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => {
+                    void (async () => {
+                      try {
+                        const res = await call<{
+                          preview_bmp_base64?: string;
+                          pending_approval?: { id: string };
+                          path?: string;
+                        }>("computer.screenshot", {});
+                        if (res.pending_approval) {
+                          setStatus({ kind: "ok", text: "Screenshot needs Acknowledge" });
+                          return;
+                        }
+                        if (res.preview_bmp_base64) setShot(res.preview_bmp_base64);
+                        setStatus({ kind: "ok", text: res.path ? `Captured ${res.path}` : "Captured" });
+                      } catch (e) {
+                        report(e);
+                      }
+                    })();
+                  }}
+                >
+                  Screenshot
+                </button>
+                {shot && (
+                  <img
+                    className="shot"
+                    alt="Primary screen"
+                    src={`data:image/bmp;base64,${shot}`}
+                  />
+                )}
+                <div className="composer-meta">
+                  <input value={clickX} onChange={(e) => setClickX(e.target.value)} aria-label="Click x" />
+                  <input value={clickY} onChange={(e) => setClickY(e.target.value)} aria-label="Click y" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void (async () => {
+                        try {
+                          const res = await call<{ pending_approval?: { id: string } }>("computer.click", {
+                            x: Number(clickX),
+                            y: Number(clickY),
+                          });
+                          setStatus({
+                            kind: "ok",
+                            text: res.pending_approval ? "Click needs Acknowledge" : `Clicked ${clickX},${clickY}`,
+                          });
+                        } catch (e) {
+                          report(e);
+                        }
+                      })();
+                    }}
+                  >
+                    Click
+                  </button>
+                </div>
+                <div className="composer-meta">
+                  <input
+                    value={typeText}
+                    onChange={(e) => setTypeText(e.target.value)}
+                    placeholder="Text to type into the focused window"
+                    aria-label="Text to type"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void (async () => {
+                        try {
+                          const res = await call<{ pending_approval?: { id: string } }>("computer.type", {
+                            text: typeText,
+                          });
+                          setStatus({
+                            kind: "ok",
+                            text: res.pending_approval ? "Type needs Acknowledge" : "Typed",
+                          });
+                        } catch (e) {
+                          report(e);
+                        }
+                      })();
+                    }}
+                  >
+                    Type
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void call("computer.key", { key: "enter" }).then(
+                        () => setStatus({ kind: "ok", text: "Enter" }),
+                        (e) => report(e),
+                      );
+                    }}
+                  >
+                    Enter
+                  </button>
+                </div>
+              </div>
+            )}
             {rightPane === "files" && (
               <div className="sidebar" style={{ display: "flex", flex: 1, border: "none" }}>
                 <div className="sidebar-head">

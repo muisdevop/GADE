@@ -127,7 +127,7 @@ export function SettingsShell({
         {page === "Computer use" && (
           <div className="set-card">
             <p className="muted">
-              Desktop control for this machine. GADE asks with Acknowledge — it does not use a browser prompt or a typed sentence.
+              Desktop control for this machine: screenshot, click, type, and allowlisted keys. Chat blocks them. Ask every time uses Acknowledge. Full access runs them. GADE does not use a browser prompt or a typed sentence.
             </p>
             {COMPUTER_USE_TOGGLES.map((t) => (
               <ToggleRow key={t.id} item={t} />
