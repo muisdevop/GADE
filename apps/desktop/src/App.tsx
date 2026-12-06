@@ -1,8 +1,9 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   call,
   CoreFault,
+  faultText,
   onCoreEvent,
   openNewWindow,
   restartCore,
@@ -104,6 +105,52 @@ function presetActionLabel(preset: Preset): string {
   return preset.label;
 }
 
+type DockTab = "review" | "problems" | "terminal" | "git";
+type AgentPhase = "idle" | "running" | "paused" | "waiting";
+
+function appendStatus(prev: ChatMsg[], content: string): ChatMsg[] {
+  const last = prev[prev.length - 1];
+  if (last?.role === "status" && last.content === content) return prev;
+  return [...prev, { role: "status", content }];
+}
+
+function baseName(path: string): string {
+  const parts = path.split(/[/\\]/);
+  return parts[parts.length - 1] || path;
+}
+
+function hunkLines(text: string): string[] {
+  if (!text) return [];
+  const parts = text.split("\n");
+  if (parts.length > 0 && parts[parts.length - 1] === "") parts.pop();
+  return parts;
+}
+
+function ProviderChrome({
+  configured,
+  providerId,
+  children,
+}: {
+  configured: boolean;
+  providerId: string | null;
+  children: ReactNode;
+}) {
+  if (!configured) {
+    return (
+      <div className="provider-box">
+        <div className="provider-head">Qwen API key</div>
+        {children}
+      </div>
+    );
+  }
+  return (
+    <details className="provider-box">
+      <summary>Provider · {providerId}</summary>
+      {children}
+    </details>
+  );
+}
+
 function flattenTree(
   tree: Record<string, Entry[]>,
   path: string,
@@ -145,20 +192,23 @@ export default function App() {
   const [execTier, setExecTier] = useState("direct");
   const [termInput, setTermInput] = useState("");
   const [termOut, setTermOut] = useState("");
-  const [termOpen, setTermOpen] = useState(false);
+  const [dock, setDock] = useState<DockTab | null>(null);
+  const [agentPhase, setAgentPhase] = useState<AgentPhase>("idle");
+  const [reviewPick, setReviewPick] = useState<{ id: string; hunk: number } | null>(null);
+  const [treeHeight, setTreeHeight] = useState(240);
+  const [blamePreview, setBlamePreview] = useState<string | null>(null);
   const [providerDefault, setProviderDefault] = useState<string | null>(null);
   const [providerKey, setProviderKey] = useState("");
+  const [providerBusy, setProviderBusy] = useState<string | null>(null);
   const [gitInfo, setGitInfo] = useState<{
     repo: boolean;
     branch?: string;
     files?: { xy: string; path: string }[];
   } | null>(null);
-  const [journalOpen, setJournalOpen] = useState(false);
   const [journal, setJournal] = useState<
     { id: string; path: string; actor: string; after_hash: string }[]
   >([]);
   const [problems, setProblems] = useState<Problem[]>([]);
-  const [problemsOpen, setProblemsOpen] = useState(false);
   const [jump, setJump] = useState<Jump | null>(null);
   const [outline, setOutline] = useState<SymbolHit[]>([]);
   const [pickedSymbol, setPickedSymbol] = useState<string | null>(null);
@@ -170,11 +220,58 @@ export default function App() {
   const activeRef = useRef(active);
   activeRef.current = active;
   const draftTimers = useRef<Record<string, number>>({});
+  const treeRef = useRef<HTMLDivElement>(null);
+  const denyRef = useRef<HTMLButtonElement>(null);
+  const proposalCountRef = useRef(0);
+  const agentPhaseRef = useRef<AgentPhase>("idle");
 
   const report = useCallback((e: unknown) => {
-    const text = e instanceof CoreFault ? `${e.code}: ${e.message}` : String(e);
-    setStatus({ kind: "error", text });
+    setStatus({ kind: "error", text: faultText(e) });
   }, []);
+
+  const saveProvider = useCallback(
+    async (preset: Preset) => {
+      if (providerBusy) return;
+      const key = providerKey.trim();
+      if (preset.auth !== "none" && !key) {
+        setStatus({ kind: "error", text: "Paste an API key, then save." });
+        return;
+      }
+      const qwen = preset.id.startsWith("qwencloud");
+      setProviderBusy(preset.id);
+      setStatus({
+        kind: "busy",
+        text: qwen ? "Saving Qwen key to OS keystore…" : `Saving ${preset.label}…`,
+      });
+      try {
+        await call("providers.configure", {
+          id: preset.id,
+          family: preset.family,
+          endpoint: preset.default_endpoint,
+          model: preset.default_model,
+          ...(key ? { api_key: key } : {}),
+          secret_name: preset.secret_name ?? `provider-${preset.id}`,
+        });
+        await call("providers.set_default", { id: preset.id });
+        setProviderDefault(preset.id);
+        setProviderKey("");
+        setStatus({
+          kind: "ok",
+          text:
+            preset.id === "qwencloud-anthropic"
+              ? "Qwen (Anthropic) key saved to OS keystore"
+              : qwen
+                ? "Qwen key saved to OS keystore"
+                : `${preset.label} saved to OS keystore`,
+        });
+      } catch (e) {
+        report(e);
+      } finally {
+        setProviderBusy(null);
+      }
+    },
+    [providerBusy, providerKey, report],
+  );
 
   const activeTab = tabs.find((t) => t.path === active) ?? null;
 
@@ -270,6 +367,17 @@ export default function App() {
           }
           if (ev.type === "approval.required" || ev.type === "approval.resolved") {
             void refreshApprovals();
+            if (ev.type === "approval.required") {
+              agentPhaseRef.current = "waiting";
+              setAgentPhase("waiting");
+              setChat((prev) => appendStatus(prev, "Waiting for approval."));
+            } else {
+              setAgentPhase((phase) => {
+                if (phase !== "waiting") return phase;
+                agentPhaseRef.current = "idle";
+                return "idle";
+              });
+            }
           }
           if (ev.type === "core.disconnected") {
             setCoreDown(true);
@@ -279,7 +387,16 @@ export default function App() {
             });
           }
           if (ev.type === "agent.paused") {
-            setStatus({ kind: "ok", text: "Agent paused" });
+            agentPhaseRef.current = "paused";
+            setAgentPhase("paused");
+            setStatus({ kind: "ok", text: "Agent paused." });
+            setChat((prev) => appendStatus(prev, "Paused."));
+          }
+          if (ev.type === "agent.cancelled") {
+            agentPhaseRef.current = "idle";
+            setAgentPhase("idle");
+            setStatus({ kind: "ok", text: "Agent stopped." });
+            setChat((prev) => appendStatus(prev, "Stopped."));
           }
           if (ev.type === "context.compacted") {
             const p = ev.payload as { dropped?: number };
@@ -405,7 +522,7 @@ export default function App() {
         setTree({ "": opened.entries });
         setTabs([]);
         setActive(null);
-        setStatus({ kind: "ok", text: opened.root });
+        setStatus({ kind: "ok", text: `${opened.root} · indexing in background` });
         setLastSeq(0);
         await call("events.subscribe", { last_seq: 0 });
         try {
@@ -500,8 +617,24 @@ export default function App() {
   const sendChat = useCallback(async () => {
     const text = chatInput.trim();
     if (!text) return;
+    if (
+      agentPhaseRef.current === "running" ||
+      agentPhaseRef.current === "paused" ||
+      agentPhaseRef.current === "waiting"
+    ) {
+      return;
+    }
     setChatInput("");
     setChat((prev) => [...prev, { role: "user", content: text }]);
+    agentPhaseRef.current = "running";
+    setAgentPhase("running");
+    setStatus({ kind: "busy", text: "Agent running." });
+    const settleRun = (next: Status) => {
+      if (agentPhaseRef.current !== "running") return;
+      agentPhaseRef.current = "idle";
+      setAgentPhase("idle");
+      setStatus(next);
+    };
     try {
       const res = await call<{
         reply: string;
@@ -532,15 +665,22 @@ export default function App() {
       await refreshProposals();
       await refreshApprovals();
       if (res.approval) {
+        agentPhaseRef.current = "waiting";
+        setAgentPhase("waiting");
+        setChat((prev) => appendStatus(prev, "Waiting for approval."));
         setStatus({ kind: "ok", text: `Approval required · ${res.approval.tool}` });
       } else if (res.tool?.denied) {
-        setStatus({ kind: "error", text: "Tool denied in this mode" });
+        settleRun({ kind: "error", text: "Tool denied in this mode" });
       } else if (res.provider) {
-        setStatus({ kind: "ok", text: `Agent · ${res.provider}` });
+        settleRun({ kind: "ok", text: `Agent · ${res.provider}` });
       } else {
-        setStatus({ kind: "ok", text: `Agent · ${res.proposals?.length ?? 0} proposal(s)` });
+        settleRun({ kind: "ok", text: `Agent · ${res.proposals?.length ?? 0} proposal(s)` });
       }
     } catch (e) {
+      if (agentPhaseRef.current === "running") {
+        agentPhaseRef.current = "idle";
+        setAgentPhase("idle");
+      }
       report(e);
     }
   }, [chatInput, refreshApprovals, refreshProposals, report]);
@@ -559,6 +699,9 @@ export default function App() {
       }>("terminal.run", { command, pty: true });
       if (res.pending_approval) {
         await refreshApprovals();
+        agentPhaseRef.current = "waiting";
+        setAgentPhase("waiting");
+        setChat((prev) => appendStatus(prev, "Waiting for approval."));
         setStatus({ kind: "ok", text: `Terminal needs approval · ${res.pending_approval.tool}` });
         return;
       }
@@ -584,6 +727,10 @@ export default function App() {
           { id, decision },
         );
         await refreshApprovals();
+        if (agentPhaseRef.current === "waiting") {
+          agentPhaseRef.current = "idle";
+          setAgentPhase("idle");
+        }
         if (decision === "deny") {
           setStatus({ kind: "ok", text: "Approval denied" });
         } else {
@@ -700,7 +847,7 @@ export default function App() {
       setTree({ "": opened.entries });
       setTabs([]);
       setActive(null);
-      setStatus({ kind: "ok", text: opened.root });
+      setStatus({ kind: "ok", text: `${opened.root} · indexing in background` });
     } catch (e) {
       report(e);
     }
@@ -849,6 +996,177 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [save, openFolder]);
 
+  useEffect(() => {
+    const el = treeRef.current;
+    if (!el) return;
+    const apply = () => setTreeHeight(Math.max(80, Math.floor(el.clientHeight)));
+    apply();
+    const observer = new ResizeObserver(apply);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (proposals.length > proposalCountRef.current) setDock("review");
+    proposalCountRef.current = proposals.length;
+  }, [proposals.length]);
+
+  useEffect(() => {
+    if (proposals.length === 0) {
+      setReviewPick(null);
+      return;
+    }
+    setReviewPick((cur) => {
+      if (cur && proposals.some((p) => p.id === cur.id)) {
+        const hunks = proposalHunks[cur.id] ?? [];
+        if (hunks.length === 0 || hunks.some((h) => h.index === cur.hunk)) return cur;
+        return { id: cur.id, hunk: hunks[0].index };
+      }
+      const first = proposals[0];
+      const hunk = (proposalHunks[first.id] ?? [])[0];
+      return { id: first.id, hunk: hunk?.index ?? 0 };
+    });
+  }, [proposals, proposalHunks]);
+
+  const pendingApprovalId = approvals[0]?.id ?? null;
+  useEffect(() => {
+    if (!pendingApprovalId) return;
+    const handle = window.requestAnimationFrame(() => denyRef.current?.focus());
+    return () => window.cancelAnimationFrame(handle);
+  }, [pendingApprovalId]);
+
+  const loadProblems = useCallback(async () => {
+    if (!root) return;
+    try {
+      setStatus({ kind: "busy", text: "Running diagnostics…" });
+      const res = await call<{ diagnostics: Problem[] }>("diagnostics.run");
+      setProblems(res.diagnostics ?? []);
+      setStatus({ kind: "ok", text: `Problems · ${res.diagnostics?.length ?? 0}` });
+    } catch (e) {
+      try {
+        const listed = await call<{ diagnostics: Problem[] }>("diagnostics.list");
+        setProblems(listed.diagnostics ?? []);
+      } catch {
+        /* keep prior */
+      }
+      report(e);
+    }
+  }, [report, root]);
+
+  const loadGit = useCallback(async () => {
+    if (!root) return;
+    try {
+      const res = await call<{
+        repo: boolean;
+        branch?: string;
+        files?: { xy: string; path: string }[];
+      }>("git.status");
+      setGitInfo(res);
+      setBlamePreview(null);
+      setStatus({
+        kind: "ok",
+        text: res.repo
+          ? `git ${res.branch ?? "?"} · ${res.files?.length ?? 0} change(s)`
+          : "Not a git repo",
+      });
+    } catch (e) {
+      report(e);
+    }
+  }, [report, root]);
+
+  const loadJournal = useCallback(async () => {
+    if (!root) return;
+    try {
+      const res = await call<{
+        entries: { id: string; path: string; actor: string; after_hash: string }[];
+      }>("journal.list");
+      setJournal(res.entries ?? []);
+    } catch (e) {
+      report(e);
+    }
+  }, [report, root]);
+
+  const toggleDock = useCallback(
+    (tab: DockTab) => {
+      const opening = dock !== tab;
+      setDock(opening ? tab : null);
+      if (!opening) return;
+      if (tab === "problems") void loadProblems();
+      if (tab === "git") void loadGit();
+    },
+    [dock, loadGit, loadProblems],
+  );
+
+  const jumpTo = useCallback(
+    (path: string, line: number, column = 1) => {
+      void (async () => {
+        await openFile({ name: baseName(path), path, is_dir: false });
+        setJump({ path, line, column, nonce: Date.now() });
+      })();
+    },
+    [openFile],
+  );
+
+  const pauseAgent = useCallback(async () => {
+    try {
+      const r = await call<{ within_ms?: number }>("agent.pause");
+      agentPhaseRef.current = "paused";
+      setAgentPhase("paused");
+      setStatus({
+        kind: "ok",
+        text: `Agent paused${r.within_ms != null ? ` · ${r.within_ms}ms` : ""}`,
+      });
+      setChat((prev) => appendStatus(prev, "Paused."));
+    } catch (e) {
+      report(e);
+    }
+  }, [report]);
+
+  const stopAgent = useCallback(async () => {
+    try {
+      await call("agent.cancel");
+      agentPhaseRef.current = "idle";
+      setAgentPhase("idle");
+      setStatus({ kind: "ok", text: "Agent stopped." });
+      setChat((prev) => appendStatus(prev, "Stopped."));
+    } catch (e) {
+      report(e);
+    }
+  }, [report]);
+
+  const revertActiveFile = useCallback(async () => {
+    if (!active) return;
+    try {
+      const res = await call<{ restored: string[]; skipped: unknown[] }>("file.revert", {
+        path: active,
+      });
+      setStatus({
+        kind: "ok",
+        text: res.restored.length > 0 ? `Reverted ${active}` : `Skipped ${active}`,
+      });
+      const file = await call<ReadFile>("file.read", { path: active });
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.path === active ? { ...t, content: file.content, hash: file.hash, dirty: false } : t,
+        ),
+      );
+    } catch (e) {
+      report(e);
+    }
+  }, [active, report]);
+
+  const revertSessionFiles = useCallback(async () => {
+    try {
+      const res = await call<{ restored: string[]; skipped: unknown[] }>("session.revert");
+      setStatus({
+        kind: "ok",
+        text: `Reverted ${res.restored.length} file(s); skipped ${res.skipped.length}`,
+      });
+    } catch (e) {
+      report(e);
+    }
+  }, [report]);
+
   const setKeymapMode = useCallback(async (mode: KeymapMode) => {
     setKeymap(mode);
     try {
@@ -857,6 +1175,24 @@ export default function App() {
       report(e);
     }
   }, [report]);
+
+  const revertJournalPath = useCallback(async (path: string) => {
+    try {
+      await call("file.revert", { path });
+      const res = await call<{
+        entries: { id: string; path: string; actor: string; after_hash: string }[];
+      }>("journal.list");
+      setJournal(res.entries ?? []);
+      setStatus({ kind: "ok", text: `Reverted ${path}` });
+    } catch (e) {
+      report(e);
+    }
+  }, [report]);
+
+  const pickedProposal = proposals.find((p) => p.id === reviewPick?.id) ?? null;
+  const pickedHunks = pickedProposal ? (proposalHunks[pickedProposal.id] ?? []) : [];
+  const pickedHunk = pickedHunks.find((h) => h.index === reviewPick?.hunk) ?? pickedHunks[0] ?? null;
+  const pickedHunkPos = pickedHunk ? pickedHunks.findIndex((h) => h.index === pickedHunk.index) : -1;
 
   return (
     <div className={`app${agentOpen ? " with-agent" : ""}`}>
@@ -873,7 +1209,7 @@ export default function App() {
           </button>
           <span className="hint">Ctrl+O</span>
         </div>
-        <div className="tree">
+        <div className="tree" ref={treeRef}>
           {root === null ? (
             <div className="empty">
               <p>No workspace open.</p>
@@ -893,10 +1229,11 @@ export default function App() {
             <VirtualList
               items={flatRows}
               rowHeight={22}
-              height={Math.max(200, window.innerHeight - 120)}
+              height={treeHeight}
               className="tree-virtual"
               renderRow={({ entry, depth }) => (
-                <div
+                <button
+                  type="button"
                   className={`row${active === entry.path ? " active" : ""}`}
                   style={{ paddingLeft: 8 + depth * 12 }}
                   onClick={() => (entry.is_dir ? void toggleDir(entry) : void openFile(entry))}
@@ -904,7 +1241,7 @@ export default function App() {
                 >
                   <span className="tw">{entry.is_dir ? (tree[entry.path] ? "v" : ">") : "·"}</span>
                   <span className="name">{entry.name}</span>
-                </div>
+                </button>
               )}
             />
           )}
@@ -926,20 +1263,21 @@ export default function App() {
               rowHeight={40}
               height={160}
               renderRow={(hit) => (
-                <div
+                <button
+                  type="button"
                   className="search-hit"
-                  onClick={() => void openFile({ name: hit.path.split("/").pop()!, path: hit.path, is_dir: false })}
+                  onClick={() => void openFile({ name: baseName(hit.path), path: hit.path, is_dir: false })}
                 >
                   <div className="hit-path">
                     {hit.path}:{hit.line}
                   </div>
                   <div className="hit-preview">{hit.preview}</div>
-                </div>
+                </button>
               )}
             />
           </div>
         )}
-        {root && (
+        {root && (outline.length > 0 || refs.length > 0) && (
           <div className="outline">
             <div className="outline-head">Outline{active ? ` · ${active}` : ""}</div>
             {outline.length === 0 ? (
@@ -1040,23 +1378,20 @@ export default function App() {
         <div className="tabbar">
           <div className="tabs">
             {tabs.map((t) => (
-              <button
-                key={t.path}
-                className={`tab-btn${active === t.path ? " active" : ""}`}
-                onClick={() => setActive(t.path)}
-              >
-                {t.dirty ? "* " : ""}
-                {t.path.split("/").pop()}
-                <span
+              <div key={t.path} className={`tab-btn${active === t.path ? " active" : ""}`}>
+                <button type="button" className="tab-main" onClick={() => setActive(t.path)}>
+                  {t.dirty ? "* " : ""}
+                  {baseName(t.path)}
+                </button>
+                <button
+                  type="button"
                   className="tab-close"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    closeTab(t.path);
-                  }}
+                  aria-label={`Close ${baseName(t.path)}`}
+                  onClick={() => closeTab(t.path)}
                 >
                   ×
-                </span>
-              </button>
+                </button>
+              </div>
             ))}
             {tabs.length === 0 && <span className="tab muted">No file open</span>}
           </div>
@@ -1105,7 +1440,7 @@ export default function App() {
           ) : (
             <div className="placeholder">
               <p>Open a folder, then pick a file.</p>
-              <p className="muted">Tabs, drafts, search and the event log are live in M1.</p>
+              <p className="muted">Tabs, drafts, and search stay with the file.</p>
             </div>
           )}
         </div>
@@ -1153,317 +1488,358 @@ export default function App() {
             </div>
           </div>
         )}
-        {approvals.length > 0 && (
-          <div className="diff-panel approval-panel">
-            <div className="diff-head">Pending approvals ({approvals.length})</div>
-            {approvals.map((a) => (
-              <div key={a.id} className="diff-item">
-                <div className="diff-item-head">
-                  <span>
-                    {a.tool} · {a.risk}
-                  </span>
-                  <button onClick={() => void resolveApproval(a.id, "allow")}>Allow</button>
-                  <button onClick={() => void resolveApproval(a.id, "allow_turn")}>
-                    Allow for turn
-                  </button>
-                  <button onClick={() => void resolveApproval(a.id, "deny")}>Deny</button>
-                </div>
-                <pre className="diff-body">
-                  {typeof a.payload?.command === "string"
-                    ? a.payload.command
-                    : JSON.stringify(a.payload, null, 2)}
-                </pre>
-              </div>
-            ))}
-          </div>
-        )}
-        {problemsOpen && (
-          <div className="problems-panel">
-            <div className="git-head">
-              <span>Problems · {problems.length}</span>
-              <button onClick={() => setProblemsOpen(false)}>×</button>
-            </div>
-            {problems.length === 0 ? (
-              <div className="problem-row">No diagnostics.</div>
-            ) : (
-              problems.map((p, i) => (
-                <div
-                  key={`${p.path}:${p.line}:${p.col}:${i}`}
-                  className={`problem-row ${p.kind}`}
-                  onClick={() => {
-                    void (async () => {
-                      await openFile({ name: p.path.split("/").pop() ?? p.path, path: p.path, is_dir: false });
-                      setJump({ path: p.path, line: p.line, column: p.col, nonce: Date.now() });
-                    })();
-                  }}
-                >
-                  <code>{p.kind}</code> {p.path}:{p.line}:{p.col} {p.message}
-                </div>
-              ))
-            )}
-          </div>
-        )}
         {coreDown && (
           <div className="resume-banner">
             <span>Core process ended. Window survived — resume to restore the session.</span>
-            <button onClick={() => void resumeAfterCoreDeath()}>Resume</button>
+            <button type="button" onClick={() => void resumeAfterCoreDeath()}>Resume</button>
           </div>
         )}
-        {proposals.length > 0 && (
-          <div className="diff-panel">
-            <div className="diff-head">Pending proposals ({proposals.length}) · per-hunk review</div>
-            {proposals.map((p) => {
-              const hunks = proposalHunks[p.id] ?? [];
-              return (
-                <div key={p.id} className="diff-item">
-                  <div className="diff-item-head">
-                    <span>{p.path}</span>
-                    <button onClick={() => void acceptProposal(p.id)}>Accept all</button>
-                    <button onClick={() => void rejectProposal(p.id)}>Reject all</button>
-                  </div>
-                  {hunks.length === 0 ? (
-                    <pre className="diff-body">{p.content}</pre>
-                  ) : (
-                    hunks.map((h) => (
-                      <div key={h.index} className="hunk-block">
+        <div className="dock">
+          <div className="dock-tabs" role="tablist" aria-label="Bottom dock">
+            <button type="button" role="tab" aria-selected={dock === "review"} onClick={() => toggleDock("review")}>
+              Review
+              {proposals.length > 0 ? <span className="dock-count">{proposals.length}</span> : null}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={dock === "problems"}
+              disabled={!root}
+              onClick={() => toggleDock("problems")}
+            >
+              Problems
+              {problems.length > 0 ? <span className="dock-count">{problems.length}</span> : null}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={dock === "terminal"}
+              disabled={!root}
+              onClick={() => toggleDock("terminal")}
+            >
+              Terminal
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={dock === "git"}
+              disabled={!root}
+              onClick={() => toggleDock("git")}
+            >
+              Git
+              {(gitInfo?.files?.length ?? 0) > 0 ? (
+                <span className="dock-count">{gitInfo?.files?.length}</span>
+              ) : null}
+            </button>
+          </div>
+          {dock && (
+            <div className="dock-body" role="tabpanel">
+              {dock === "review" &&
+                (proposals.length === 0 ? (
+                  <div className="empty">No pending proposals.</div>
+                ) : (
+                  <>
+                    {proposals.map((p) => {
+                      const hunks = proposalHunks[p.id] ?? [];
+                      const selected = reviewPick?.id === p.id;
+                      return (
+                        <div key={p.id} className={`review-file${selected ? " active" : ""}`}>
+                          <button
+                            type="button"
+                            className="review-path"
+                            title={p.path}
+                            onClick={() => {
+                              const hunk =
+                                hunks.find((h) => selected && h.index === reviewPick?.hunk) ?? hunks[0];
+                              setReviewPick({ id: p.id, hunk: hunk?.index ?? 0 });
+                              jumpTo(p.path, hunk?.new_start || hunk?.old_start || 1);
+                            }}
+                          >
+                            {p.path}
+                          </button>
+                          <span className="muted">
+                            {hunks.length} hunk{hunks.length === 1 ? "" : "s"}
+                          </span>
+                          <span className="spacer" />
+                          <button type="button" onClick={() => void acceptProposal(p.id)}>
+                            Accept all
+                          </button>
+                          <button type="button" onClick={() => void rejectProposal(p.id)}>
+                            Reject all
+                          </button>
+                        </div>
+                      );
+                    })}
+                    {pickedProposal && pickedHunk && (
+                      <div className="hunk-block">
                         <div className="diff-item-head">
                           <span>
-                            hunk {h.index} · −{h.old_start},{h.old_count} +{h.new_start},
-                            {h.new_count}
+                            hunk {pickedHunk.index} · −{pickedHunk.old_start},{pickedHunk.old_count} +
+                            {pickedHunk.new_start},{pickedHunk.new_count}
                           </span>
-                          <button onClick={() => void acceptHunk(p.id, h.index)}>Accept</button>
-                          <button onClick={() => void rejectHunk(p.id, h.index)}>Reject</button>
+                          <button
+                            type="button"
+                            disabled={pickedHunkPos <= 0}
+                            onClick={() => {
+                              const prev = pickedHunks[pickedHunkPos - 1];
+                              if (prev) setReviewPick({ id: pickedProposal.id, hunk: prev.index });
+                            }}
+                          >
+                            Prev
+                          </button>
+                          <button
+                            type="button"
+                            disabled={pickedHunkPos < 0 || pickedHunkPos >= pickedHunks.length - 1}
+                            onClick={() => {
+                              const next = pickedHunks[pickedHunkPos + 1];
+                              if (next) setReviewPick({ id: pickedProposal.id, hunk: next.index });
+                            }}
+                          >
+                            Next
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void acceptHunk(pickedProposal.id, pickedHunk.index)}
+                          >
+                            Accept
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void rejectHunk(pickedProposal.id, pickedHunk.index)}
+                          >
+                            Reject
+                          </button>
                         </div>
-                        <pre className="diff-body hunk-body">
-                          {h.old_text
-                            .split("\n")
-                            .filter((l, i, a) => l.length > 0 || i < a.length - 1)
-                            .map((l) => `- ${l}`)
-                            .join("\n")}
-                          {h.old_text && h.new_text ? "\n" : ""}
-                          {h.new_text
-                            .split("\n")
-                            .filter((l, i, a) => l.length > 0 || i < a.length - 1)
-                            .map((l) => `+ ${l}`)
-                            .join("\n")}
-                        </pre>
+                        <div className="hunk-label">Removed</div>
+                        <div className="hunk-lines" aria-label="Removed lines">
+                          {hunkLines(pickedHunk.old_text).map((line, i) => (
+                            <div key={`d${i}`} className="line-del">
+                              {line.length ? line : " "}
+                            </div>
+                          ))}
+                        </div>
+                        <div className="hunk-label">Added</div>
+                        <div className="hunk-lines" aria-label="Added lines">
+                          {hunkLines(pickedHunk.new_text).map((line, i) => (
+                            <div key={`a${i}`} className="line-add">
+                              {line.length ? line : " "}
+                            </div>
+                          ))}
+                        </div>
                       </div>
+                    )}
+                    {pickedProposal && !pickedHunk && (
+                      <pre className="diff-body">{pickedProposal.content}</pre>
+                    )}
+                  </>
+                ))}
+              {dock === "problems" && (
+                <div className="problems-panel">
+                  <div className="git-head">
+                    <span>Problems · {problems.length}</span>
+                    <button type="button" aria-label="Close Problems" onClick={() => setDock(null)}>
+                      ×
+                    </button>
+                  </div>
+                  {problems.length === 0 ? (
+                    <div className="problem-row">No diagnostics.</div>
+                  ) : (
+                    problems.map((p, i) => (
+                      <button
+                        type="button"
+                        key={`${p.path}:${p.line}:${p.col}:${i}`}
+                        className={`problem-row ${p.kind}`}
+                        onClick={() => jumpTo(p.path, p.line, p.col)}
+                      >
+                        <code>{p.kind}</code> {p.path}:{p.line}:{p.col} {p.message}
+                      </button>
                     ))
                   )}
                 </div>
-              );
-            })}
-          </div>
-        )}
-        {journalOpen && (
-          <div className="git-panel">
-            <div className="git-head">
-              <span>Session journal · {journal.length}</span>
-              <button onClick={() => setJournalOpen(false)}>×</button>
-            </div>
-            <div className="git-files">
-              {journal.length === 0 ? (
-                <div className="git-row muted">No journaled writes this session.</div>
-              ) : (
-                journal.map((e) => (
-                  <div key={e.id} className="git-row">
-                    <code>{e.actor}</code> {e.path}
-                    <button
-                      className="linkish"
-                      onClick={() => {
-                        void (async () => {
-                          try {
-                            await call("file.revert", { path: e.path });
-                            const res = await call<{
-                              entries: {
-                                id: string;
-                                path: string;
-                                actor: string;
-                                after_hash: string;
-                              }[];
-                            }>("journal.list");
-                            setJournal(res.entries ?? []);
-                            setStatus({ kind: "ok", text: `Reverted ${e.path}` });
-                          } catch (err) {
-                            report(err);
-                          }
-                        })();
-                      }}
-                    >
-                      revert
+              )}
+              {dock === "terminal" && (
+                <div className="term-panel">
+                  <div className="term-head">
+                    <span>Terminal · Direct · ConPTY</span>
+                    <button type="button" aria-label="Close Terminal" onClick={() => setDock(null)}>
+                      ×
                     </button>
                   </div>
-                ))
+                  <pre className="term-out">{termOut || "Commands run with timeout and output ceiling."}</pre>
+                  <div className="term-input">
+                    <input
+                      value={termInput}
+                      onChange={(e) => setTermInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void runTerminal();
+                        }
+                      }}
+                      placeholder={mode === "chat" ? "Switch out of Chat to run commands" : "echo hello"}
+                      disabled={!root || mode === "chat"}
+                    />
+                    <button type="button" onClick={() => void runTerminal()} disabled={!root || mode === "chat"}>
+                      Run
+                    </button>
+                  </div>
+                </div>
+              )}
+              {dock === "git" && (
+                <div className="git-panel">
+                  <div className="git-head">
+                    <span>
+                      {gitInfo?.repo
+                        ? `Git · ${gitInfo.branch ?? "?"} · ${gitInfo.files?.length ?? 0} change(s)`
+                        : gitInfo
+                          ? "Not a git repo"
+                          : "Git"}
+                    </span>
+                    <button type="button" aria-label="Close Git" onClick={() => setDock(null)}>
+                      ×
+                    </button>
+                  </div>
+                  {gitInfo?.repo && (
+                    <>
+                      <div className="git-actions">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void (async () => {
+                              try {
+                                const paths = (gitInfo.files ?? []).map((f) => f.path.replace(/^\?\? /, ""));
+                                await call("git.stage", { paths });
+                                const res = await call<{
+                                  repo: boolean;
+                                  branch?: string;
+                                  files?: { xy: string; path: string }[];
+                                }>("git.status");
+                                setGitInfo(res);
+                                setStatus({ kind: "ok", text: `Staged ${paths.length} path(s)` });
+                              } catch (e) {
+                                report(e);
+                              }
+                            })();
+                          }}
+                        >
+                          Stage all
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void (async () => {
+                              const message = window.prompt("Commit message");
+                              if (!message?.trim()) return;
+                              try {
+                                await call("git.commit", { message: message.trim() });
+                                const res = await call<{
+                                  repo: boolean;
+                                  branch?: string;
+                                  files?: { xy: string; path: string }[];
+                                }>("git.status");
+                                setGitInfo(res);
+                                setStatus({ kind: "ok", text: "Committed" });
+                              } catch (e) {
+                                report(e);
+                              }
+                            })();
+                          }}
+                        >
+                          Commit…
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void (async () => {
+                              try {
+                                const res = await call<{ output?: string }>("git.fetch");
+                                setStatus({ kind: "ok", text: `Fetched ${res.output ?? ""}`.trim() });
+                              } catch (e) {
+                                report(e);
+                              }
+                            })();
+                          }}
+                        >
+                          Fetch
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void (async () => {
+                              try {
+                                await call("git.pull");
+                                setStatus({ kind: "ok", text: "Pulled" });
+                              } catch (e) {
+                                report(e);
+                              }
+                            })();
+                          }}
+                        >
+                          Pull
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void (async () => {
+                              try {
+                                await call("git.push");
+                                setStatus({ kind: "ok", text: "Pushed" });
+                              } catch (e) {
+                                report(e);
+                              }
+                            })();
+                          }}
+                        >
+                          Push
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!active}
+                          onClick={() => {
+                            if (!active) return;
+                            void (async () => {
+                              try {
+                                const res = await call<{
+                                  lines?: { line: number; author: string; text: string }[];
+                                }>("git.blame", { path: active });
+                                const lines = res.lines ?? [];
+                                const preview = lines
+                                  .slice(0, 40)
+                                  .map((l) => `${l.line} ${l.author} ${l.text}`)
+                                  .join("\n");
+                                setBlamePreview(preview || null);
+                                setStatus({
+                                  kind: "ok",
+                                  text: lines.length > 0 ? `Blame · ${lines.length} lines.` : "Blame returned no lines",
+                                });
+                              } catch (e) {
+                                report(e);
+                              }
+                            })();
+                          }}
+                        >
+                          Blame
+                        </button>
+                      </div>
+                      <div className="git-files">
+                        {(gitInfo.files ?? []).slice(0, 40).map((f) => (
+                          <button
+                            type="button"
+                            key={f.path}
+                            className="git-row"
+                            onClick={() => jumpTo(f.path.replace(/^\?\? /, ""), 1)}
+                          >
+                            <code>{f.xy}</code> {f.path}
+                          </button>
+                        ))}
+                      </div>
+                      {blamePreview && <pre className="blame-preview">{blamePreview}</pre>}
+                    </>
+                  )}
+                </div>
               )}
             </div>
-          </div>
-        )}
-        {gitInfo?.repo && (
-          <div className="git-panel">
-            <div className="git-head">
-              <span>
-                Git · {gitInfo.branch ?? "?"} · {gitInfo.files?.length ?? 0} change(s)
-              </span>
-              <button onClick={() => setGitInfo(null)}>×</button>
-            </div>
-            <div className="git-actions">
-              <button
-                onClick={() => {
-                  void (async () => {
-                    try {
-                      const paths = (gitInfo.files ?? []).map((f) => f.path.replace(/^\?\? /, ""));
-                      await call("git.stage", { paths });
-                      const res = await call<{
-                        repo: boolean;
-                        branch?: string;
-                        files?: { xy: string; path: string }[];
-                      }>("git.status");
-                      setGitInfo(res);
-                      setStatus({ kind: "ok", text: `Staged ${paths.length} path(s)` });
-                    } catch (e) {
-                      report(e);
-                    }
-                  })();
-                }}
-              >
-                Stage all
-              </button>
-              <button
-                onClick={() => {
-                  void (async () => {
-                    const message = window.prompt("Commit message");
-                    if (!message?.trim()) return;
-                    try {
-                      await call("git.commit", { message: message.trim() });
-                      const res = await call<{
-                        repo: boolean;
-                        branch?: string;
-                        files?: { xy: string; path: string }[];
-                      }>("git.status");
-                      setGitInfo(res);
-                      setStatus({ kind: "ok", text: "Committed" });
-                    } catch (e) {
-                      report(e);
-                    }
-                  })();
-                }}
-              >
-                Commit…
-              </button>
-              <button
-                onClick={() => {
-                  void (async () => {
-                    try {
-                      const res = await call<{ output?: string }>("git.fetch");
-                      setStatus({ kind: "ok", text: `Fetched ${res.output ?? ""}`.trim() });
-                    } catch (e) {
-                      report(e);
-                    }
-                  })();
-                }}
-              >
-                Fetch
-              </button>
-              <button
-                onClick={() => {
-                  void (async () => {
-                    try {
-                      await call("git.pull");
-                      setStatus({ kind: "ok", text: "Pulled" });
-                    } catch (e) {
-                      report(e);
-                    }
-                  })();
-                }}
-              >
-                Pull
-              </button>
-              <button
-                onClick={() => {
-                  void (async () => {
-                    try {
-                      await call("git.push");
-                      setStatus({ kind: "ok", text: "Pushed" });
-                    } catch (e) {
-                      report(e);
-                    }
-                  })();
-                }}
-              >
-                Push
-              </button>
-              <button
-                disabled={!active}
-                onClick={() => {
-                  if (!active) return;
-                  void (async () => {
-                    try {
-                      const res = await call<{
-                        lines?: { line: number; author: string; text: string }[];
-                      }>("git.blame", { path: active });
-                      const preview = (res.lines ?? [])
-                        .slice(0, 12)
-                        .map((l) => `${l.line} ${l.author} ${l.text}`)
-                        .join("\n");
-                      setStatus({
-                        kind: "ok",
-                        text: preview || "Blame returned no lines",
-                      });
-                    } catch (e) {
-                      report(e);
-                    }
-                  })();
-                }}
-              >
-                Blame
-              </button>
-            </div>
-            <div className="git-files">
-              {(gitInfo.files ?? []).slice(0, 40).map((f) => (
-                <div key={f.path} className="git-row">
-                  <code>{f.xy}</code> {f.path}
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-        {termOpen && (
-          <div className="term-panel">
-            <div className="term-head">
-              <span>Terminal · Direct · ConPTY</span>
-              <button onClick={() => setTermOpen(false)}>×</button>
-            </div>
-            <pre className="term-out">{termOut || "Commands run with timeout and output ceiling."}</pre>
-            <div className="term-input">
-              <input
-                value={termInput}
-                onChange={(e) => setTermInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    void runTerminal();
-                  }
-                }}
-                placeholder={mode === "chat" ? "Switch out of Chat to run commands" : "echo hello"}
-                disabled={!root || mode === "chat"}
-              />
-              <button onClick={() => void runTerminal()} disabled={!root || mode === "chat"}>
-                Run
-              </button>
-            </div>
-          </div>
-        )}
-        <div className="event-log">
-          <VirtualList
-            items={events}
-            rowHeight={18}
-            height={72}
-            renderRow={(ev) => (
-              <div className="event-row">
-                #{ev.seq} {ev.type}
-              </div>
-            )}
-          />
+          )}
         </div>
       </main>
 
@@ -1492,6 +1868,43 @@ export default function App() {
               </div>
             ))}
           </div>
+          {approvals.length > 0 && (
+            <div className="approval-stack">
+              {approvals.map((a, i) => (
+                <div
+                  key={a.id}
+                  className="approval-dialog"
+                  role="alertdialog"
+                  aria-labelledby={`approval-${a.id}-title`}
+                  aria-describedby={`approval-${a.id}-body`}
+                >
+                  <div id={`approval-${a.id}-title`} className="approval-title">
+                    {a.tool} · {a.risk}
+                  </div>
+                  <pre id={`approval-${a.id}-body`} className="approval-body">
+                    {typeof a.payload?.command === "string"
+                      ? a.payload.command
+                      : JSON.stringify(a.payload, null, 2)}
+                  </pre>
+                  <div className="approval-actions">
+                    <button type="button" onClick={() => void resolveApproval(a.id, "allow")}>
+                      Allow once
+                    </button>
+                    <button type="button" onClick={() => void resolveApproval(a.id, "allow_turn")}>
+                      Allow for turn
+                    </button>
+                    <button
+                      type="button"
+                      ref={i === 0 ? denyRef : undefined}
+                      onClick={() => void resolveApproval(a.id, "deny")}
+                    >
+                      Deny
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="agent-input">
             <textarea
               value={chatInput}
@@ -1512,48 +1925,44 @@ export default function App() {
               rows={3}
             />
             <div className="provider-actions">
-              <button onClick={() => void sendChat()} disabled={!root}>
-                Send
-              </button>
-              <button
-                disabled={!root}
-                onClick={() => {
-                  void (async () => {
-                    try {
-                      const r = await call<{ within_ms?: number }>("agent.pause");
-                      setStatus({
-                        kind: "ok",
-                        text: `Agent paused${r.within_ms != null ? ` · ${r.within_ms}ms` : ""}`,
-                      });
-                    } catch (e) {
-                      report(e);
-                    }
-                  })();
-                }}
-              >
-                Pause
-              </button>
-              <button
-                disabled={!root}
-                onClick={() => {
-                  void (async () => {
-                    try {
-                      await call("agent.cancel");
-                      setStatus({ kind: "ok", text: "Agent cancelled" });
-                    } catch (e) {
-                      report(e);
-                    }
-                  })();
-                }}
-              >
-                Cancel
-              </button>
+              {agentPhase === "running" || agentPhase === "paused" ? (
+                <>
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={!root}
+                    onClick={() => void stopAgent()}
+                  >
+                    Stop
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!root || agentPhase === "paused"}
+                    onClick={() => void pauseAgent()}
+                  >
+                    Pause
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => void sendChat()}
+                    disabled={!root || agentPhase === "waiting"}
+                  >
+                    Send
+                  </button>
+                  {agentPhase === "waiting" && (
+                    <button type="button" disabled={!root} onClick={() => void stopAgent()}>
+                      Stop
+                    </button>
+                  )}
+                </>
+              )}
             </div>
           </div>
-          <div className="provider-box">
-            <div className="provider-head">
-              {providerDefault ? `Provider · ${providerDefault}` : "Qwen API key"}
-            </div>
+          <ProviderChrome configured={Boolean(providerDefault)} providerId={providerDefault}>
             <input
               type="password"
               value={providerKey}
@@ -1572,46 +1981,25 @@ export default function App() {
                 .map((preset) => (
                 <button
                   key={preset.id}
-                  disabled={preset.auth !== "none" && !providerKey.trim()}
-                  onClick={() => {
-                    void (async () => {
-                      try {
-                        await call("providers.configure", {
-                          id: preset.id,
-                          family: preset.family,
-                          endpoint: preset.default_endpoint,
-                          model: preset.default_model,
-                          ...(providerKey.trim() ? { api_key: providerKey.trim() } : {}),
-                          secret_name: preset.secret_name ?? `provider-${preset.id}`,
-                        });
-                        await call("providers.set_default", { id: preset.id });
-                        setProviderDefault(preset.id);
-                        setProviderKey("");
-                        setStatus({
-                          kind: "ok",
-                          text: preset.id.startsWith("qwencloud")
-                            ? "Qwen key saved."
-                            : `${preset.label} configured`,
-                        });
-                      } catch (e) {
-                        report(e);
-                      }
-                    })();
-                  }}
+                  type="button"
+                  disabled={providerBusy !== null}
+                  onClick={() => void saveProvider(preset)}
                 >
-                  {presetActionLabel(preset)}
+                  {providerBusy === preset.id ? "Saving…" : presetActionLabel(preset)}
                 </button>
               ))}
             </div>
             <p className="hint">
               Save Qwen writes the key to the OS keystore (provider-qwencloud) and selects the Token Plan endpoint.
             </p>
-          </div>
+          </ProviderChrome>
         </aside>
       )}
 
       <footer className={`status ${status.kind}`}>
-        <span className="status-text">{status.text}</span>
+        <span className="status-text" aria-live="polite">
+          {status.text}
+        </span>
         <span className="status-meta">
           <label>
             Mode{" "}
@@ -1622,160 +2010,87 @@ export default function App() {
               <option value="full">Full access</option>
             </select>
           </label>
-          <label>
-            Keymap{" "}
-            <select
-              value={keymap}
-              onChange={(e) => void setKeymapMode(e.target.value as KeymapMode)}
-            >
-              <option value="default">Default</option>
-              <option value="vim">Vim</option>
-              <option value="emacs">Emacs</option>
-            </select>
-          </label>
-          <label className="minimap-tog">
-            <input
-              type="checkbox"
-              checked={minimap}
-              onChange={(e) => setMinimap(e.target.checked)}
-            />{" "}
-            Minimap
-          </label>
+          <span className="status-counts">
+            <span>Review {proposals.length}</span>
+            <span>Problems {problems.length}</span>
+          </span>
           {!agentOpen && (
-            <button onClick={() => setAgentOpen(true)}>Agent</button>
+            <button type="button" onClick={() => setAgentOpen(true)}>
+              Agent
+            </button>
           )}
-          <button onClick={() => setTermOpen((v) => !v)} disabled={!root}>
-            Terminal
-          </button>
-          <button
-            disabled={!root}
-            onClick={() => {
-              void (async () => {
-                try {
-                  setStatus({ kind: "busy", text: "Running diagnostics…" });
-                  const res = await call<{ diagnostics: Problem[] }>("diagnostics.run");
-                  setProblems(res.diagnostics ?? []);
-                  setProblemsOpen(true);
-                  setStatus({ kind: "ok", text: `Problems · ${res.diagnostics?.length ?? 0}` });
-                } catch (e) {
-                  try {
-                    const listed = await call<{ diagnostics: Problem[] }>("diagnostics.list");
-                    setProblems(listed.diagnostics ?? []);
-                  } catch {
-                    /* keep prior */
-                  }
-                  setProblemsOpen(true);
-                  report(e);
-                }
-              })();
+          <span className="muted">
+            {root ? baseName(root) : "no workspace"}
+            {activeTab?.dirty ? " · unsaved" : ""}
+          </span>
+          <details
+            className="status-more"
+            onToggle={(event) => {
+              if (event.currentTarget.open) void loadJournal();
             }}
           >
-            Problems
-          </button>
-          <button
-            disabled={!root}
-            onClick={() => {
-              void (async () => {
-                try {
-                  const res = await call<{
-                    entries: { id: string; path: string; actor: string; after_hash: string }[];
-                  }>("journal.list");
-                  setJournal(res.entries ?? []);
-                  setJournalOpen(true);
-                  setStatus({
-                    kind: "ok",
-                    text: `Session changes · ${res.entries?.length ?? 0}`,
-                  });
-                } catch (e) {
-                  report(e);
-                }
-              })();
-            }}
-          >
-            Changes
-          </button>
-          <button
-            disabled={!root}
-            onClick={() => {
-              void (async () => {
-                try {
-                  const res = await call<{
-                    repo: boolean;
-                    branch?: string;
-                    files?: { xy: string; path: string }[];
-                  }>("git.status");
-                  setGitInfo(res);
-                  setStatus({
-                    kind: "ok",
-                    text: res.repo
-                      ? `git ${res.branch ?? "?"} · ${res.files?.length ?? 0} change(s)`
-                      : "Not a git repo",
-                  });
-                } catch (e) {
-                  report(e);
-                }
-              })();
-            }}
-          >
-            Git
-          </button>
-          <button
-            disabled={!root || !active}
-            onClick={() => {
-              void (async () => {
-                if (!active) return;
-                try {
-                  const res = await call<{ restored: string[]; skipped: unknown[] }>(
-                    "file.revert",
-                    { path: active },
-                  );
-                  setStatus({
-                    kind: "ok",
-                    text:
-                      res.restored.length > 0
-                        ? `Reverted ${active}`
-                        : `Skipped ${active}`,
-                  });
-                  const file = await call<ReadFile>("file.read", { path: active });
-                  setTabs((prev) =>
-                    prev.map((t) =>
-                      t.path === active
-                        ? { ...t, content: file.content, hash: file.hash, dirty: false }
-                        : t,
-                    ),
-                  );
-                } catch (e) {
-                  report(e);
-                }
-              })();
-            }}
-          >
-            Revert file
-          </button>
-          <button
-            disabled={!root}
-            onClick={() => {
-              void (async () => {
-                try {
-                  const res = await call<{ restored: string[]; skipped: unknown[] }>(
-                    "session.revert",
-                  );
-                  setStatus({
-                    kind: "ok",
-                    text: `Reverted ${res.restored.length} file(s); skipped ${res.skipped.length}`,
-                  });
-                } catch (e) {
-                  report(e);
-                }
-              })();
-            }}
-          >
-            Revert session
-          </button>
-          {root ?? "no workspace"}
-          {` · tier ${execTier}`}
-          {activeTab?.dirty ? " · unsaved" : ""}
-          {lastSeq ? ` · seq ${lastSeq}` : ""}
+            <summary>More</summary>
+            <div className="status-more-body">
+                <label className="more-field">
+                  Keymap{" "}
+                  <select
+                    value={keymap}
+                    onChange={(e) => void setKeymapMode(e.target.value as KeymapMode)}
+                  >
+                    <option value="default">Default</option>
+                    <option value="vim">Vim</option>
+                    <option value="emacs">Emacs</option>
+                  </select>
+                </label>
+                <label className="minimap-tog">
+                  <input
+                    type="checkbox"
+                    checked={minimap}
+                    onChange={(e) => setMinimap(e.target.checked)}
+                  />{" "}
+                  Minimap
+                </label>
+                <div className="more-actions">
+                  <button type="button" disabled={!root || !active} onClick={() => void revertActiveFile()}>
+                    Revert file
+                  </button>
+                  <button type="button" disabled={!root} onClick={() => void revertSessionFiles()}>
+                    Revert session
+                  </button>
+                </div>
+                <div>
+                  <div className="provider-head">Session changes · {journal.length}</div>
+                  {journal.length === 0 ? (
+                    <div className="muted">No journaled writes this session.</div>
+                  ) : (
+                    journal.map((entry) => (
+                      <div key={entry.id} className="git-row">
+                        <code>{entry.actor}</code> {entry.path}{" "}
+                        <button
+                          type="button"
+                          className="linkish"
+                          onClick={() => void revertJournalPath(entry.path)}
+                        >
+                          revert
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <div className="event-log" aria-label="Recent events">
+                  {events.slice(-12).map((ev) => (
+                    <div key={ev.seq} className="event-row">
+                      #{ev.seq} {ev.type}
+                    </div>
+                  ))}
+                </div>
+                <div className="muted">
+                  {root ?? "no workspace"}
+                  {` · tier ${execTier}`}
+                  {lastSeq ? ` · seq ${lastSeq}` : ""}
+                </div>
+              </div>
+          </details>
         </span>
       </footer>
     </div>
