@@ -150,10 +150,6 @@ pub fn reconcile(
     meta_set(conn, "files_total", &total.to_string())?;
     let known = load_hashes(conn)?;
     let mut done = 0u32;
-    let mut tx = conn
-        .unchecked_transaction()
-        .map_err(|e| e.to_string())?;
-    let mut batch = 0u32;
     for path in &files {
         if resume_full && path.as_str() <= cursor.as_str() {
             done += 1;
@@ -162,12 +158,6 @@ pub fn reconcile(
         let unchanged = !full && known.get(path).is_some_and(|h| file_hash(root, path).as_ref() == Some(h));
         if !unchanged {
             upsert_file(indexer, conn, root, path)?;
-            batch += 1;
-            if batch >= 32 {
-                tx.commit().map_err(|e| e.to_string())?;
-                tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-                batch = 0;
-            }
         }
         done += 1;
         if full {
@@ -190,7 +180,6 @@ pub fn reconcile(
     meta_set(conn, "cursor", "")?;
     meta_set(conn, "state", "ready")?;
     meta_set(conn, "mode", "ready")?;
-    tx.commit().map_err(|e| e.to_string())?;
     let summary = status(conn)?;
     progress(done, total, "");
     Ok(summary)

@@ -270,16 +270,13 @@ fn dispatch(job: &mut IndexJob<'_>, cmd: Cmd) -> bool {
                 }
             }
             unique.reverse();
-            let conn = job.conn;
-            let batch = conn.unchecked_transaction();
+            // Each file autocommits. A multi-file transaction hides rows from the
+            // reader until commit and, on Windows WAL, can fail the read with
+            // os error 33. Coalescing above is the batch: duplicate paths collapse
+            // and the queue cap stops the channel from growing without bound.
             for rel in &unique {
-                if let Err(err) = gade_index::upsert_file(job.indexer, conn, job.root, rel) {
+                if let Err(err) = gade_index::upsert_file(job.indexer, job.conn, job.root, rel) {
                     eprintln!("gade-core: index {rel}: {err}");
-                }
-            }
-            if let Ok(batch) = batch {
-                if let Err(err) = batch.commit() {
-                    eprintln!("gade-core: index batch commit: {err}");
                 }
             }
             let _ = gade_index::mark_ready(job.conn);
