@@ -2212,8 +2212,33 @@ mod tests {
             .iter()
             .filter_map(|b| b["id"].as_str())
             .collect();
-        assert_eq!(ids.len(), 5);
+        assert_eq!(ids.len(), 6);
         assert!(ids.contains(&"qwencloud"));
+        assert!(ids.contains(&"qwencloud-anthropic"));
+        let qwen = builtins["builtins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == "qwencloud")
+            .unwrap();
+        assert_eq!(
+            qwen["default_endpoint"],
+            "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"
+        );
+        assert_eq!(qwen["default_model"], "qwen-plus");
+        assert_eq!(qwen["secret_name"], "provider-qwencloud");
+        let qwen_anthropic = builtins["builtins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == "qwencloud-anthropic")
+            .unwrap();
+        assert_eq!(
+            qwen_anthropic["default_endpoint"],
+            "https://token-plan.maas.qwencloudapi.com/apps/anthropic"
+        );
+        assert_eq!(qwen_anthropic["family"], "anthropic");
+        assert_eq!(qwen_anthropic["secret_name"], "provider-qwencloud");
         assert!(ids.contains(&"openrouter"));
         assert!(ids.contains(&"ollama"));
         let built = st.dispatch(req(

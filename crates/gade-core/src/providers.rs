@@ -45,10 +45,19 @@ pub fn builtins() -> Vec<Value> {
         json!({
             "id": "qwencloud",
             "family": "openai",
-            "label": "Qwen Cloud",
-            "default_endpoint": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "label": "Qwen",
+            "default_endpoint": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
             "default_model": "qwen-plus",
             "auth": "bearer",
+            "secret_name": "provider-qwencloud",
+        }),
+        json!({
+            "id": "qwencloud-anthropic",
+            "family": "anthropic",
+            "label": "Qwen Anthropic",
+            "default_endpoint": "https://token-plan.maas.qwencloudapi.com/apps/anthropic",
+            "default_model": "qwen-plus",
+            "auth": "x-api-key",
             "secret_name": "provider-qwencloud",
         }),
         json!({

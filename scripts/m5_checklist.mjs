@@ -71,8 +71,8 @@ if (!r[2]?.ok) fail("memory.set", r[2]);
 if (!r[3]?.ok || !String(r[3].result.content || "").includes("# M5")) fail("memory.get", r[3]);
 if (!r[4]?.ok || r[4].result.repo !== false) fail("git.status non-repo", r[4]);
 const presetIds = (r[5]?.result?.builtins ?? []).map((b) => b.id);
-if (!r[5]?.ok || presetIds.length !== 5) fail("providers", r[5]);
-for (const id of ["anthropic", "openai", "qwencloud", "openrouter", "ollama"]) {
+if (!r[5]?.ok || presetIds.length !== 6) fail("providers", r[5]);
+for (const id of ["anthropic", "openai", "qwencloud", "qwencloud-anthropic", "openrouter", "ollama"]) {
   if (!presetIds.includes(id)) fail(`missing preset ${id}`, presetIds);
 }
 if (!r[6]?.ok) fail("configure", r[6]);

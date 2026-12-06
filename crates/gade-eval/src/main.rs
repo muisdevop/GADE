@@ -248,7 +248,7 @@ fn configure_qwen(core: &mut Core, key: &str) -> Result<(), String> {
         json!({
             "id": "qwencloud",
             "family": "openai",
-            "endpoint": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "endpoint": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
             "model": "qwen-plus",
             "api_key": key,
             "secret_name": "provider-qwencloud",

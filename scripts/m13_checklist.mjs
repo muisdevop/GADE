@@ -94,15 +94,25 @@ if (!opened.ok) fail("open", opened);
 const presets = await rpc.call("providers.list", {});
 const builtins = presets.result?.builtins ?? [];
 const ids = builtins.map((b) => b.id);
-if (ids.length !== 5) fail("preset count", ids);
-for (const id of ["anthropic", "openai", "qwencloud", "openrouter", "ollama"]) {
+if (ids.length !== 6) fail("preset count", ids);
+for (const id of ["anthropic", "openai", "qwencloud", "qwencloud-anthropic", "openrouter", "ollama"]) {
   if (!ids.includes(id)) fail(`missing ${id}`, ids);
 }
 const qwen = builtins.find((b) => b.id === "qwencloud");
+const qwenAnthropic = builtins.find((b) => b.id === "qwencloud-anthropic");
 const router = builtins.find((b) => b.id === "openrouter");
 const ollama = builtins.find((b) => b.id === "ollama");
-if (!String(qwen?.default_endpoint || "").includes("dashscope.aliyuncs.com")) fail("qwen endpoint", qwen);
+if (qwen?.default_endpoint !== "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1") {
+  fail("qwen endpoint", qwen);
+}
 if (qwen?.default_model !== "qwen-plus" || qwen?.secret_name !== "provider-qwencloud") fail("qwen model", qwen);
+if (qwenAnthropic?.family !== "anthropic") fail("qwen anthropic family", qwenAnthropic);
+if (qwenAnthropic?.default_endpoint !== "https://token-plan.maas.qwencloudapi.com/apps/anthropic") {
+  fail("qwen anthropic endpoint", qwenAnthropic);
+}
+if (qwenAnthropic?.default_model !== "qwen-plus" || qwenAnthropic?.secret_name !== "provider-qwencloud") {
+  fail("qwen anthropic secret", qwenAnthropic);
+}
 if (!String(router?.default_endpoint || "").includes("openrouter.ai")) fail("openrouter", router);
 if (!String(ollama?.default_endpoint || "").includes("127.0.0.1:11434")) fail("ollama", ollama);
 if (ollama?.auth !== "none") fail("ollama auth", ollama);

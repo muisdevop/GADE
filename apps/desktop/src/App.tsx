@@ -76,6 +76,34 @@ type Preset = {
   secret_name?: string;
 };
 
+/** Shown before providers.list returns, and if that call fails. Matches core builtins. */
+const QWEN_FALLBACK: Preset[] = [
+  {
+    id: "qwencloud",
+    label: "Qwen",
+    family: "openai",
+    default_endpoint: "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+    default_model: "qwen-plus",
+    auth: "bearer",
+    secret_name: "provider-qwencloud",
+  },
+  {
+    id: "qwencloud-anthropic",
+    label: "Qwen Anthropic",
+    family: "anthropic",
+    default_endpoint: "https://token-plan.maas.qwencloudapi.com/apps/anthropic",
+    default_model: "qwen-plus",
+    auth: "x-api-key",
+    secret_name: "provider-qwencloud",
+  },
+];
+
+function presetActionLabel(preset: Preset): string {
+  if (preset.id === "qwencloud") return "Save Qwen";
+  if (preset.id === "qwencloud-anthropic") return "Save Qwen (Anthropic)";
+  return preset.label;
+}
+
 function flattenTree(
   tree: Record<string, Entry[]>,
   path: string,
@@ -177,22 +205,50 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
+    let reported = false;
+    const fail = (e: unknown) => {
+      if (cancelled || reported) return;
+      reported = true;
+      report(e);
+    };
     (async () => {
+      // Each call is independent. A failed hello used to skip providers.list, so the
+      // agent column had a key field and no Save Qwen button.
       try {
         const info = await call<{ name: string; version: string; protocol: number }>("hello");
         if (!cancelled) {
           setStatus({ kind: "ok", text: `${info.name} ${info.version} · protocol ${info.protocol}` });
         }
+      } catch (e) {
+        fail(e);
+      }
+      if (cancelled) return;
+      try {
         const km = await call<{ mode: KeymapMode }>("keymap.get");
         if (!cancelled) setKeymap(km.mode);
+      } catch (e) {
+        fail(e);
+      }
+      if (cancelled) return;
+      try {
         const rec = await call<{ workspaces: string[] }>("workspace.recent");
         if (!cancelled) setRecent(rec.workspaces ?? []);
+      } catch (e) {
+        fail(e);
+      }
+      if (cancelled) return;
+      try {
         const providers = await call<{ builtins?: Preset[]; default?: string | null }>("providers.list");
         if (!cancelled) {
           setPresets(providers.builtins ?? []);
           setProviderDefault(providers.default ?? null);
         }
-        unlisten = await onCoreEvent((ev) => {
+      } catch (e) {
+        fail(e);
+      }
+      if (cancelled) return;
+      try {
+        const stop = await onCoreEvent((ev) => {
           setEvents((prev) => [...prev.slice(-200), ev]);
           setLastSeq((s) => Math.max(s, ev.seq));
           if (ev.type === "search.hit") {
@@ -270,8 +326,10 @@ export default function App() {
             }
           }
         });
+        if (cancelled) stop();
+        else unlisten = stop;
       } catch (e) {
-        if (!cancelled) report(e);
+        fail(e);
       }
     })();
     return () => {
@@ -1494,16 +1552,24 @@ export default function App() {
           </div>
           <div className="provider-box">
             <div className="provider-head">
-              Provider {providerDefault ? `· ${providerDefault}` : "· stub only"}
+              {providerDefault ? `Provider · ${providerDefault}` : "Qwen API key"}
             </div>
             <input
               type="password"
               value={providerKey}
               onChange={(e) => setProviderKey(e.target.value)}
-              placeholder="API key (OS keystore; never logged)"
+              placeholder="Paste Qwen API key"
+              aria-label="Qwen API key"
+              autoComplete="off"
             />
             <div className="provider-actions">
-              {presets.map((preset) => (
+              {(presets.length > 0 ? presets : QWEN_FALLBACK)
+                .slice()
+                .sort(
+                  (a, b) =>
+                    Number(!a.id.startsWith("qwencloud")) - Number(!b.id.startsWith("qwencloud")),
+                )
+                .map((preset) => (
                 <button
                   key={preset.id}
                   disabled={preset.auth !== "none" && !providerKey.trim()}
@@ -1521,17 +1587,25 @@ export default function App() {
                         await call("providers.set_default", { id: preset.id });
                         setProviderDefault(preset.id);
                         setProviderKey("");
-                        setStatus({ kind: "ok", text: `${preset.label} configured` });
+                        setStatus({
+                          kind: "ok",
+                          text: preset.id.startsWith("qwencloud")
+                            ? "Qwen key saved."
+                            : `${preset.label} configured`,
+                        });
                       } catch (e) {
                         report(e);
                       }
                     })();
                   }}
                 >
-                  {preset.label}
+                  {presetActionLabel(preset)}
                 </button>
               ))}
             </div>
+            <p className="hint">
+              Save Qwen writes the key to the OS keystore (provider-qwencloud) and selects the Token Plan endpoint.
+            </p>
           </div>
         </aside>
       )}

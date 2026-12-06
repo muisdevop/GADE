@@ -85,6 +85,11 @@ static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
     })
 });
 
+/// React StrictMode fires the first `hello` twice, overlapping in `core_for_label`.
+/// Without this lock both calls pass the empty-registry check, spawn a core, and the
+/// later `start_slot` kills the earlier one — the live call then writes to a closed pipe.
+static START_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
 fn registry() -> Result<std::sync::MutexGuard<'static, Registry>, String> {
     REGISTRY.lock().map_err(|_| "core lock poisoned".to_string())
 }
@@ -369,6 +374,15 @@ fn detach_window(label: &str) {
 }
 
 fn start_slot(app: &AppHandle, label: &str) -> Result<Arc<Slot>, String> {
+    let _start = START_LOCK
+        .lock()
+        .map_err(|_| "core start lock poisoned".to_string())?;
+    if let Some(slot) = registry()?.by_label.get(label).cloned() {
+        if !slot_dead(&slot) {
+            log(&format!("reused live core for {label}"));
+            return Ok(slot);
+        }
+    }
     let spawned = spawn_process()?;
     let slot = Arc::new(Slot {
         core: Mutex::new(spawned.core),
