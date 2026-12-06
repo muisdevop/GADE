@@ -272,7 +272,7 @@ fn configure_qwen(core: &mut Core, key: &str) -> Result<(), String> {
             "id": "qwencloud",
             "family": "openai",
             "endpoint": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
-            "model": "qwen-plus",
+            "model": "qwen3.7-plus",
             "api_key": key,
             "secret_name": "provider-qwencloud",
         }),

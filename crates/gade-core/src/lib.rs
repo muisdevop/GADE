@@ -565,7 +565,8 @@ impl State {
                     .ok_or(("NO_PROVIDER".into(), format!("unknown provider {id}")))?;
                 let family = cfg["family"].as_str().unwrap_or("").to_string();
                 let endpoint = cfg["endpoint"].as_str().unwrap_or("").to_string();
-                let model = cfg["model"].as_str().unwrap_or("").to_string();
+                let stored_model = cfg["model"].as_str().unwrap_or("");
+                let model = providers::canonical_chat_model(&endpoint, stored_model);
                 let secret_name = cfg["secret_name"].as_str().unwrap_or("").to_string();
                 let local = endpoint.starts_with("http://127.0.0.1")
                     || endpoint.starts_with("http://localhost");
@@ -2464,7 +2465,7 @@ mod tests {
             qwen["default_endpoint"],
             "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"
         );
-        assert_eq!(qwen["default_model"], "qwen-plus");
+        assert_eq!(qwen["default_model"], "qwen3.7-plus");
         assert_eq!(qwen["secret_name"], "provider-qwencloud");
         let qwen_anthropic = builtins["builtins"]
             .as_array()
@@ -2477,6 +2478,7 @@ mod tests {
             "https://token-plan.maas.qwencloudapi.com/apps/anthropic"
         );
         assert_eq!(qwen_anthropic["family"], "anthropic");
+        assert_eq!(qwen_anthropic["default_model"], "qwen3.7-plus");
         assert_eq!(qwen_anthropic["secret_name"], "provider-qwencloud");
         assert!(ids.contains(&"openrouter"));
         assert!(ids.contains(&"ollama"));

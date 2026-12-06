@@ -105,12 +105,12 @@ const ollama = builtins.find((b) => b.id === "ollama");
 if (qwen?.default_endpoint !== "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1") {
   fail("qwen endpoint", qwen);
 }
-if (qwen?.default_model !== "qwen-plus" || qwen?.secret_name !== "provider-qwencloud") fail("qwen model", qwen);
+if (qwen?.default_model !== "qwen3.7-plus" || qwen?.secret_name !== "provider-qwencloud") fail("qwen model", qwen);
 if (qwenAnthropic?.family !== "anthropic") fail("qwen anthropic family", qwenAnthropic);
 if (qwenAnthropic?.default_endpoint !== "https://token-plan.maas.qwencloudapi.com/apps/anthropic") {
   fail("qwen anthropic endpoint", qwenAnthropic);
 }
-if (qwenAnthropic?.default_model !== "qwen-plus" || qwenAnthropic?.secret_name !== "provider-qwencloud") {
+if (qwenAnthropic?.default_model !== "qwen3.7-plus" || qwenAnthropic?.secret_name !== "provider-qwencloud") {
   fail("qwen anthropic secret", qwenAnthropic);
 }
 if (!String(router?.default_endpoint || "").includes("openrouter.ai")) fail("openrouter", router);

@@ -1,8 +1,12 @@
 //! Provider protocol families (M5+). Anthropic + OpenAI request shapes and live HTTPS.
 
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::time::Instant;
+
+/// Text model on both Token Plan Individual and Team allowlists, and the id used
+/// in the QwenCloud OpenAI-compatible and Anthropic Messages examples.
+const TOKEN_PLAN_MODEL: &str = "qwen3.7-plus";
 
 #[derive(Debug, Clone)]
 pub struct ProviderConfig {
@@ -47,7 +51,7 @@ pub fn builtins() -> Vec<Value> {
             "family": "openai",
             "label": "Qwen",
             "default_endpoint": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
-            "default_model": "qwen-plus",
+            "default_model": TOKEN_PLAN_MODEL,
             "auth": "bearer",
             "secret_name": "provider-qwencloud",
         }),
@@ -56,7 +60,7 @@ pub fn builtins() -> Vec<Value> {
             "family": "anthropic",
             "label": "Qwen Anthropic",
             "default_endpoint": "https://token-plan.maas.qwencloudapi.com/apps/anthropic",
-            "default_model": "qwen-plus",
+            "default_model": TOKEN_PLAN_MODEL,
             "auth": "x-api-key",
             "secret_name": "provider-qwencloud",
         }),
@@ -137,11 +141,115 @@ pub fn chat_streaming(
     if gade_platform::secrets::looks_like_error_secret(api_key) {
         return Err(gade_platform::secrets::BAD_API_KEY_MESSAGE.into());
     }
+    let model = canonical_chat_model(endpoint, model);
     match family {
-        "openai" => chat_openai_stream(endpoint, model, api_key, user_text, &mut on_delta),
-        "anthropic" => chat_anthropic_stream(endpoint, model, api_key, user_text, &mut on_delta),
+        "openai" => chat_openai_stream(endpoint, &model, api_key, user_text, &mut on_delta),
+        "anthropic" => chat_anthropic_stream(endpoint, &model, api_key, user_text, &mut on_delta),
         other => Err(format!("unknown provider family: {other}")),
     }
+}
+
+/// Token Plan rejects `qwen-plus` with 404 `model_not_found`. That id remains valid
+/// on pay-as-you-go. Only the Token Plan host is rewritten to [`TOKEN_PLAN_MODEL`].
+pub fn canonical_chat_model(endpoint: &str, model: &str) -> String {
+    if token_plan_host(endpoint) && model == "qwen-plus" {
+        TOKEN_PLAN_MODEL.to_string()
+    } else {
+        model.to_string()
+    }
+}
+
+fn token_plan_host(endpoint: &str) -> bool {
+    let rest = endpoint
+        .strip_prefix("https://")
+        .or_else(|| endpoint.strip_prefix("http://"))
+        .unwrap_or(endpoint);
+    let host = rest.split('/').next().unwrap_or("");
+    let host = host.split('@').next_back().unwrap_or(host);
+    let host = host.split(':').next().unwrap_or(host);
+    host.eq_ignore_ascii_case("token-plan.maas.qwencloudapi.com")
+}
+
+/// OpenAI-compatible Chat Completions path.
+/// Token Plan base URL ends at `/compatible-mode/v1`.
+fn openai_chat_url(endpoint: &str) -> String {
+    let base = endpoint.trim_end_matches('/');
+    if base.ends_with("/chat/completions") {
+        base.to_string()
+    } else {
+        format!("{base}/chat/completions")
+    }
+}
+
+/// Anthropic Messages path. Documented base URL ends at `/apps/anthropic`, not `/v1`.
+/// A base that already ends in `/v1` only gains `/messages`.
+fn anthropic_messages_url(endpoint: &str) -> String {
+    let base = endpoint.trim_end_matches('/');
+    if base.ends_with("/v1/messages") {
+        base.to_string()
+    } else if base.ends_with("/v1") {
+        format!("{base}/messages")
+    } else {
+        format!("{base}/v1/messages")
+    }
+}
+
+fn provider_failure(err: ureq::Error, api_key: &str) -> String {
+    match err {
+        ureq::Error::Status(code, response) => {
+            let url = response.get_url().to_string();
+            let body = read_limited_body(response);
+            format!(
+                "provider HTTP {code} {url}: {}",
+                redact_truncate(&body, api_key, 480)
+            )
+        }
+        ureq::Error::Transport(err) => format!(
+            "provider HTTP error: {}",
+            redact_truncate(&err.to_string(), api_key, 480)
+        ),
+    }
+}
+
+fn read_limited_body(response: ureq::Response) -> String {
+    let mut reader = response.into_reader().take(2048);
+    let mut buf = Vec::new();
+    match reader.read_to_end(&mut buf) {
+        Ok(_) => String::from_utf8_lossy(&buf).into_owned(),
+        Err(err) => format!("(unreadable body: {err})"),
+    }
+}
+
+fn redact_truncate(text: &str, secret: &str, max_chars: usize) -> String {
+    let mut cleaned = text.replace('\0', "");
+    if secret.len() >= 12 {
+        cleaned = cleaned.replace(secret, "[redacted]");
+    }
+    let trimmed = cleaned.trim();
+    let mut out: String = trimmed.chars().take(max_chars).collect();
+    if trimmed.chars().count() > max_chars {
+        out.push('…');
+    }
+    if out.is_empty() {
+        "(empty body)".into()
+    } else {
+        out
+    }
+}
+
+fn stream_error_message(value: &Value) -> Option<String> {
+    if let Some(message) = value
+        .pointer("/error/message")
+        .and_then(|m| m.as_str())
+        .filter(|m| !m.is_empty())
+    {
+        return Some(message.to_string());
+    }
+    value
+        .get("error")
+        .and_then(|e| e.as_str())
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
 }
 
 fn chat_openai_stream(
@@ -156,12 +264,7 @@ fn chat_openai_stream(
         obj.insert("stream".into(), Value::Bool(true));
     }
     let start = Instant::now();
-    let base = endpoint.trim_end_matches('/');
-    let url = if base.ends_with("/chat/completions") {
-        base.to_string()
-    } else {
-        format!("{base}/chat/completions")
-    };
+    let url = openai_chat_url(endpoint);
     let mut req = ureq::post(&url)
         .set("content-type", "application/json")
         .set("accept", "text/event-stream");
@@ -170,21 +273,35 @@ fn chat_openai_stream(
     }
     let resp = req
         .send_json(body)
-        .map_err(|e| format!("provider HTTP error: {e}"))?;
+        .map_err(|e| provider_failure(e, api_key))?;
     let mut reader = resp.into_reader();
     let buffered = BufReader::new(&mut reader);
     let mut text = String::new();
+    let mut stream_fault: Option<String> = None;
+    let mut first_payload = String::new();
     for line in buffered.lines() {
-        let line = line.map_err(|e| format!("stream read: {e}"))?;
+        let line = line.map_err(|e| {
+            format!(
+                "stream read: {}",
+                redact_truncate(&e.to_string(), api_key, 240)
+            )
+        })?;
         let Some(data) = line.strip_prefix("data: ") else {
             continue;
         };
         if data.trim() == "[DONE]" {
             break;
         }
+        if first_payload.is_empty() {
+            first_payload = redact_truncate(data, api_key, 240);
+        }
         let Ok(v) = serde_json::from_str::<Value>(data) else {
             continue;
         };
+        if let Some(message) = stream_error_message(&v) {
+            stream_fault = Some(message);
+            break;
+        }
         if let Some(delta) = v
             .pointer("/choices/0/delta/content")
             .and_then(|c| c.as_str())
@@ -196,7 +313,18 @@ fn chat_openai_stream(
         }
     }
     if text.is_empty() {
-        return Err("openai stream produced no content".into());
+        if let Some(fault) = stream_fault {
+            return Err(format!(
+                "provider stream error: {}",
+                redact_truncate(&fault, api_key, 480)
+            ));
+        }
+        if first_payload.is_empty() {
+            return Err("openai stream produced no content".into());
+        }
+        return Err(format!(
+            "openai stream produced no content: {first_payload}"
+        ));
     }
     Ok(ChatResult {
         text,
@@ -220,32 +348,41 @@ fn chat_anthropic_stream(
         obj.insert("stream".into(), Value::Bool(true));
     }
     let start = Instant::now();
-    let base = endpoint.trim_end_matches('/');
-    let url = if base.ends_with("/v1/messages") {
-        base.to_string()
-    } else {
-        format!("{base}/v1/messages")
-    };
+    let url = anthropic_messages_url(endpoint);
     let resp = ureq::post(&url)
         .set("content-type", "application/json")
         .set("x-api-key", api_key)
         .set("anthropic-version", "2023-06-01")
         .set("accept", "text/event-stream")
         .send_json(body)
-        .map_err(|e| format!("provider HTTP error: {e}"))?;
+        .map_err(|e| provider_failure(e, api_key))?;
     let mut reader = resp.into_reader();
     let buffered = BufReader::new(&mut reader);
     let mut text = String::new();
     let mut input_tokens = None;
     let mut output_tokens = None;
+    let mut stream_fault: Option<String> = None;
+    let mut first_payload = String::new();
     for line in buffered.lines() {
-        let line = line.map_err(|e| format!("stream read: {e}"))?;
+        let line = line.map_err(|e| {
+            format!(
+                "stream read: {}",
+                redact_truncate(&e.to_string(), api_key, 240)
+            )
+        })?;
         let Some(data) = line.strip_prefix("data: ") else {
             continue;
         };
+        if first_payload.is_empty() {
+            first_payload = redact_truncate(data, api_key, 240);
+        }
         let Ok(v) = serde_json::from_str::<Value>(data) else {
             continue;
         };
+        if let Some(message) = stream_error_message(&v) {
+            stream_fault = Some(message);
+            break;
+        }
         let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
         match ty {
             "content_block_delta" => {
@@ -273,7 +410,18 @@ fn chat_anthropic_stream(
         }
     }
     if text.is_empty() {
-        return Err("anthropic stream produced no content".into());
+        if let Some(fault) = stream_fault {
+            return Err(format!(
+                "provider stream error: {}",
+                redact_truncate(&fault, api_key, 480)
+            ));
+        }
+        if first_payload.is_empty() {
+            return Err("anthropic stream produced no content".into());
+        }
+        return Err(format!(
+            "anthropic stream produced no content: {first_payload}"
+        ));
     }
     Ok(ChatResult {
         text,
@@ -311,5 +459,91 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err, gade_platform::secrets::BAD_API_KEY_MESSAGE);
+    }
+
+    #[test]
+    fn token_plan_urls_and_model_match_docs() {
+        let openai = "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1";
+        let anthropic = "https://token-plan.maas.qwencloudapi.com/apps/anthropic";
+        assert_eq!(
+            openai_chat_url(openai),
+            "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions"
+        );
+        assert_eq!(
+            anthropic_messages_url(anthropic),
+            "https://token-plan.maas.qwencloudapi.com/apps/anthropic/v1/messages"
+        );
+        assert_eq!(
+            anthropic_messages_url("https://token-plan.maas.qwencloudapi.com/apps/anthropic/v1"),
+            "https://token-plan.maas.qwencloudapi.com/apps/anthropic/v1/messages"
+        );
+        assert_eq!(canonical_chat_model(openai, "qwen-plus"), "qwen3.7-plus");
+        assert_eq!(canonical_chat_model(anthropic, "qwen-plus"), "qwen3.7-plus");
+        assert_eq!(
+            canonical_chat_model(
+                "https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1",
+                "qwen-plus"
+            ),
+            "qwen-plus"
+        );
+        let qwen = builtins()
+            .into_iter()
+            .find(|b| b["id"] == "qwencloud")
+            .unwrap();
+        assert_eq!(qwen["default_model"], "qwen3.7-plus");
+        assert_eq!(qwen["auth"], "bearer");
+        let qwen_anthropic = builtins()
+            .into_iter()
+            .find(|b| b["id"] == "qwencloud-anthropic")
+            .unwrap();
+        assert_eq!(qwen_anthropic["default_model"], "qwen3.7-plus");
+        assert_eq!(qwen_anthropic["auth"], "x-api-key");
+    }
+
+    #[test]
+    fn http_error_includes_body_and_redacts_secret() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let secret = "sk-sp-test-secret-value";
+        let body = format!(
+            r#"{{"error":{{"message":"Model not exist. key={secret}","code":"model_not_found"}}}}"#
+        );
+        let payload = body.clone();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut sock, _) = listener.accept().unwrap();
+            sock.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            loop {
+                let n = sock.read(&mut tmp).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let resp = format!(
+                "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            sock.write_all(resp.as_bytes()).unwrap();
+        });
+        let err = chat(
+            "openai",
+            &format!("http://{addr}/v1"),
+            "qwen3.7-plus",
+            secret,
+            "hi",
+        )
+        .unwrap_err();
+        server.join().unwrap();
+        assert!(err.contains("provider HTTP 404"), "{err}");
+        assert!(err.contains("model_not_found"), "{err}");
+        assert!(err.contains("[redacted]"), "{err}");
+        assert!(!err.contains(secret), "{err}");
     }
 }
