@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
+import { call } from "./lib/core";
 
 export const SETTINGS_NAV = [
   { group: "Account", items: ["Profile", "General", "My Attention", "Keyboard shortcuts", "Appearance", "Voice", "Desktop pet", "Data import"] },
@@ -58,14 +59,167 @@ function ToggleRow({ item }: { item: Toggle }) {
   );
 }
 
+function GitPanel() {
+  const [info, setInfo] = useState<{ repo?: boolean; branch?: string; files?: { xy: string; path: string }[] } | null>(null);
+  const [message, setMessage] = useState("");
+  const [note, setNote] = useState("");
+  const load = () => {
+    void call<typeof info>("git.status")
+      .then((res) => setInfo(res))
+      .catch((e) => setNote(String(e)));
+  };
+  useEffect(load, []);
+  return (
+    <div className="set-card">
+      <p className="muted">{info?.repo ? info.branch || "git" : "Not a git repo"} · {info?.files?.length ?? 0} change(s)</p>
+      {(info?.files ?? []).slice(0, 30).map((f) => (
+        <div key={f.path} className="insp-row"><code>{f.xy}</code> {f.path}</div>
+      ))}
+      <input value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Commit message" />
+      <div className="mode-gate-actions">
+        <button type="button" onClick={() => void call("git.stage", { paths: (info?.files ?? []).map((f) => f.path.replace(/^\?\? /, "")) }).then(load).catch((e) => setNote(String(e)))}>Stage all</button>
+        <button type="button" className="primary" disabled={!message.trim()} onClick={() => void call("git.commit", { message: message.trim() }).then(() => { setMessage(""); load(); }).catch((e) => setNote(String(e)))}>Commit</button>
+        <button type="button" onClick={() => void call("git.fetch").then(() => setNote("Fetched")).catch((e) => setNote(String(e)))}>Fetch</button>
+        <button type="button" onClick={() => void call("git.pull").then(() => setNote("Pulled")).catch((e) => setNote(String(e)))}>Pull</button>
+        <button type="button" onClick={() => void call("git.push").then(() => setNote("Pushed")).catch((e) => setNote(String(e)))}>Push</button>
+      </div>
+      {note && <p className="muted">{note}</p>}
+    </div>
+  );
+}
+
+function MemoryPanel() {
+  const [text, setText] = useState("");
+  const [note, setNote] = useState("");
+  useEffect(() => {
+    void call<{ content?: string }>("memory.get")
+      .then((res) => setText(res.content ?? ""))
+      .catch((e) => setNote(String(e)));
+  }, []);
+  return (
+    <div className="set-card">
+      <p className="muted">Project memory is `.gade/memory.md`. The agent can read it.</p>
+      <textarea rows={10} value={text} onChange={(e) => setText(e.target.value)} />
+      <button type="button" className="primary" onClick={() => void call("memory.set", { content: text }).then(() => setNote("Saved")).catch((e) => setNote(String(e)))}>Save memory</button>
+      {note && <p className="muted">{note}</p>}
+    </div>
+  );
+}
+
+function IndexPanel() {
+  const [status, setStatus] = useState("");
+  const load = () => {
+    void call<Record<string, unknown>>("index.status")
+      .then((res) => setStatus(JSON.stringify(res, null, 2)))
+      .catch((e) => setStatus(String(e)));
+  };
+  useEffect(load, []);
+  return (
+    <div className="set-card">
+      <pre className="approval-body">{status || "Loading…"}</pre>
+      <button type="button" className="primary" onClick={() => void call("index.rebuild").then(() => setTimeout(load, 400)).catch((e) => setStatus(String(e)))}>Rebuild index</button>
+    </div>
+  );
+}
+
+function WorktreePanel() {
+  const [rows, setRows] = useState<{ path: string; branch?: string }[]>([]);
+  const [name, setName] = useState("");
+  const [note, setNote] = useState("");
+  const load = () => {
+    void call<{ worktrees?: { path: string; branch?: string }[] }>("git.worktree.list")
+      .then((res) => setRows(res.worktrees ?? []))
+      .catch((e) => setNote(String(e)));
+  };
+  useEffect(load, []);
+  return (
+    <div className="set-card">
+      <p className="muted">Worktrees isolate an agent task from the checkout you have open.</p>
+      {rows.map((row) => (
+        <div key={row.path} className="insp-row">{row.branch || row.path}</div>
+      ))}
+      <input value={name} onChange={(e) => setName(e.target.value)} placeholder="worktree name" />
+      <button type="button" className="primary" disabled={!name.trim()} onClick={() => void call("git.worktree.add", { name: name.trim() }).then(() => { setName(""); load(); }).catch((e) => setNote(String(e)))}>Add worktree</button>
+      {note && <p className="muted">{note}</p>}
+    </div>
+  );
+}
+
+function ShortcutPanel() {
+  const rows = [
+    ["Enter", "Send the composer message"],
+    ["Shift+Enter", "New line in the composer"],
+    ["Ctrl+O", "Open a workspace"],
+  ];
+  return (
+    <div className="set-card">
+      {rows.map(([key, what]) => (
+        <div key={key} className="insp-row"><code>{key}</code> {what}</div>
+      ))}
+    </div>
+  );
+}
+
+export type Automation = { id: string; title: string; prompt: string; everyMin: number; enabled: boolean; lastRun: number };
+
+const AUTO_KEY = "gade.automations.v1";
+
+export function loadAutomations(): Automation[] {
+  try {
+    const raw = localStorage.getItem(AUTO_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Automation[]) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveAutomations(rows: Automation[]) {
+  localStorage.setItem(AUTO_KEY, JSON.stringify(rows));
+}
+
+export function AutomationsView({ onRun }: { onRun: (prompt: string) => void }) {
+  const [rows, setRows] = useState<Automation[]>(() => loadAutomations());
+  const [title, setTitle] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [everyMin, setEveryMin] = useState(30);
+  const write = (next: Automation[]) => {
+    setRows(next);
+    saveAutomations(next);
+  };
+  return (
+    <div className="area-pane">
+      <h1 className="area-title">Automations</h1>
+      <p className="home-sub">While GADE is open, an enabled automation sends its prompt on the interval.</p>
+      <label className="field">Title<input value={title} onChange={(e) => setTitle(e.target.value)} /></label>
+      <label className="field">Prompt<textarea rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} /></label>
+      <label className="field">Every minutes<input type="number" min={1} value={everyMin} onChange={(e) => setEveryMin(Number(e.target.value) || 1)} /></label>
+      <button type="button" className="primary" disabled={!title.trim() || !prompt.trim()} onClick={() => { write([{ id: `auto-${Date.now()}`, title: title.trim(), prompt: prompt.trim(), everyMin, enabled: true, lastRun: 0 }, ...rows]); setTitle(""); setPrompt(""); }}>Save automation</button>
+      {rows.length === 0 ? <div className="empty">No automations</div> : rows.map((row) => (
+        <div key={row.id} className="change-card">
+          <strong>{row.title}</strong>
+          <span className="meta">every {row.everyMin} min · {row.enabled ? "on" : "paused"}</span>
+          <div className="approval-actions">
+            <button type="button" onClick={() => onRun(row.prompt)}>Run now</button>
+            <button type="button" onClick={() => write(rows.map((r) => r.id === row.id ? { ...r, enabled: !r.enabled } : r))}>{row.enabled ? "Pause" : "Resume"}</button>
+            <button type="button" onClick={() => write(rows.filter((r) => r.id !== row.id))}>Delete</button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function SettingsShell({
   onBack,
   models,
   childrenModels,
+  appearance,
 }: {
   onBack: () => void;
   models: ReactNode;
   childrenModels?: ReactNode;
+  appearance?: ReactNode;
 }) {
   const [page, setPage] = useState<string>("General");
   const [query, setQuery] = useState("");
@@ -147,19 +301,15 @@ export function SettingsShell({
             />
           </div>
         )}
-        {page === "Worktrees" && (
+        {page === "Worktrees" && <WorktreePanel />}
+        {page === "Workspace index" && <IndexPanel />}
+        {page === "Git" && <GitPanel />}
+        {page === "Memory" && <MemoryPanel />}
+        {page === "Appearance" && <div className="set-card">{appearance}</div>}
+        {page === "Keyboard shortcuts" && <ShortcutPanel />}
+        {!["General", "Models", "Computer use", "Built-in browser", "Worktrees", "Workspace index", "Git", "Memory", "Appearance", "Keyboard shortcuts"].includes(page) && (
           <div className="set-card">
-            <p className="muted">Agent worktrees live under .gade/worktrees. Bind one from the composer Local menu.</p>
-          </div>
-        )}
-        {page === "Workspace index" && (
-          <div className="set-card">
-            <p className="muted">Indexing runs when a workspace opens. Hybrid search is available from Search.</p>
-          </div>
-        )}
-        {!["General", "Models", "Computer use", "Built-in browser", "Worktrees", "Workspace index"].includes(page) && (
-          <div className="set-card">
-            <p className="muted">{page} is available in this shell. Deeper product wiring lands as the matching core API exists.</p>
+            <p className="muted">{page} is in the shell. It uses the tools already on this machine; cloud accounts and phone pairing are not connected.</p>
           </div>
         )}
       </section>

@@ -41,13 +41,16 @@ import {
 import {
   AccessMenu,
   AddActionModal,
+  AutomationsView,
   ContextMeter,
   Inspector,
   SettingsShell,
   TaskBrowser,
   WorkspaceModal,
   loadActions,
+  loadAutomations,
   saveActions,
+  saveAutomations,
   type QuickAction,
 } from "./qoderPanels";
 
@@ -290,6 +293,8 @@ export default function App() {
   const [clickX, setClickX] = useState("200");
   const [clickY, setClickY] = useState("200");
   const [typeText, setTypeText] = useState("");
+  const [fileFilter, setFileFilter] = useState("");
+  const [commitMsg, setCommitMsg] = useState("");
   const [forceHome, setForceHome] = useState(false);
   const [shellArea, setShellArea] = useState<ShellArea>("home");
   const [savedTasks, setSavedTasks] = useState<SavedTask[]>(() => loadTasks());
@@ -788,8 +793,8 @@ export default function App() {
     [applyMode, mode],
   );
 
-  const sendChat = useCallback(async () => {
-    const text = chatInput.trim();
+  const sendChat = useCallback(async (override?: string) => {
+    const text = (override ?? chatInput).trim();
     if (!text) return;
     if (
       agentPhaseRef.current === "running" ||
@@ -890,6 +895,18 @@ export default function App() {
     root,
   ]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (agentPhaseRef.current !== "idle") return;
+      const rows = loadAutomations();
+      const due = rows.find((row) => row.enabled && Date.now() - row.lastRun >= row.everyMin * 60_000);
+      if (!due) return;
+      saveAutomations(rows.map((row) => (row.id === due.id ? { ...row, lastRun: Date.now() } : row)));
+      void sendChat(due.prompt);
+    }, 20_000);
+    return () => window.clearInterval(timer);
+  }, [sendChat]);
+
   const runTerminal = useCallback(async () => {
     const command = termInput.trim();
     if (!command || !root) return;
@@ -927,10 +944,17 @@ export default function App() {
   const resolveApproval = useCallback(
     async (id: string, decision: "allow" | "deny" | "allow_turn") => {
       try {
-        const res = await call<{ result?: { stdout?: string; timed_out?: boolean } }>(
-          "approval.resolve",
-          { id, decision },
-        );
+        const res = await call<{
+          result?: {
+            stdout?: string;
+            timed_out?: boolean;
+            preview_bmp_base64?: string;
+            path?: string;
+            clicked?: boolean;
+            typed?: number;
+            key?: string;
+          };
+        }>("approval.resolve", { id, decision });
         await refreshApprovals();
         if (agentPhaseRef.current === "waiting") {
           agentPhaseRef.current = "idle";
@@ -939,11 +963,18 @@ export default function App() {
         if (decision === "deny") {
           setStatus({ kind: "ok", text: "Approval denied" });
         } else {
-          const out = res.result?.stdout?.trim() || "(no output)";
-          setChat((prev) => [
-            ...prev,
-            { role: "assistant", content: `exec ${decision}: ${out}` },
-          ]);
+          if (res.result?.preview_bmp_base64) {
+            setShot(res.result.preview_bmp_base64);
+            setRightPane("computer");
+          }
+          const out =
+            res.result?.stdout?.trim() ||
+            (res.result?.clicked ? "clicked" : "") ||
+            (res.result?.typed ? `typed ${res.result.typed}` : "") ||
+            res.result?.key ||
+            res.result?.path ||
+            "done";
+          setChat((prev) => [...prev, { role: "assistant", content: `${decision}: ${out}` }]);
           setStatus({ kind: "ok", text: `Approval ${decision}` });
         }
       } catch (e) {
@@ -1536,7 +1567,6 @@ export default function App() {
   void execTier;
   void problems;
   void openNewWindow;
-  void setKeymapMode;
   const shellHome = shellArea === "home" || (forceHome && shellArea === "task" && chat.length === 0);
   const showReview = rightPane != null;
   const taskTitle =
@@ -1962,16 +1992,7 @@ export default function App() {
           </div>
         )}
 
-        {shellArea === "automations" && (
-          <div className="area-pane">
-            <h1 className="area-title">Automations</h1>
-            <p className="home-sub">Schedule agent runs. Wired as a surface — no scheduler backend yet.</p>
-            <div className="empty-state">
-              <span className="empty-title">No automations</span>
-              <p>Create schedules here once core exposes timers.</p>
-            </div>
-          </div>
-        )}
+        {shellArea === "automations" && <AutomationsView onRun={(prompt) => void sendChat(prompt)} />}
 
         {shellArea === "extensions" && (
           <div className="area-pane">
@@ -1990,12 +2011,12 @@ export default function App() {
                 <p className="muted">MCP / external tools</p>
               </div>
               <div className="change-card">
-                <strong>Repo Wiki</strong>
-                <p className="muted">Project knowledge — coming</p>
+                <strong>Repo memory</strong>
+                <p className="muted">`.gade/memory.md` — edit it under Settings → Memory.</p>
               </div>
               <div className="change-card">
-                <strong>Knowledge base</strong>
-                <p className="muted">Requirements & designs — coming</p>
+                <strong>Workspace index</strong>
+                <p className="muted">Symbols and search. Rebuild under Settings → Workspace index.</p>
               </div>
             </div>
           </div>
@@ -2032,6 +2053,21 @@ export default function App() {
                   </button>
                 </div>
               </ProviderChrome>
+            }
+            appearance={
+              <>
+                <label className="more-field">
+                  Keymap{" "}
+                  <select value={keymap} onChange={(e) => void setKeymapMode(e.target.value as KeymapMode)}>
+                    <option value="default">Default</option>
+                    <option value="vim">Vim</option>
+                    <option value="emacs">Emacs</option>
+                  </select>
+                </label>
+                <label className="minimap-tog">
+                  <input type="checkbox" checked={minimap} onChange={(e) => setMinimap(e.target.checked)} /> Minimap
+                </label>
+              </>
             }
           />
         )}
@@ -2239,24 +2275,32 @@ export default function App() {
             </button>
             <span className="top-spacer" />
             {rightPane === "review" && gitInfo?.repo && (
-              <button
-                type="button"
-                className="primary"
-                onClick={() => {
-                  const message = window.prompt("Commit message");
-                  if (!message?.trim()) return;
-                  void (async () => {
-                    try {
-                      await call("git.commit", { message: message.trim() });
-                      setStatus({ kind: "ok", text: "Committed" });
-                    } catch (e) {
-                      report(e);
-                    }
-                  })();
-                }}
-              >
-                Commit or push
-              </button>
+              <>
+                <input
+                  value={commitMsg}
+                  onChange={(e) => setCommitMsg(e.target.value)}
+                  placeholder="Commit message"
+                  aria-label="Commit message"
+                />
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={!commitMsg.trim()}
+                  onClick={() => {
+                    void (async () => {
+                      try {
+                        await call("git.commit", { message: commitMsg.trim() });
+                        setCommitMsg("");
+                        setStatus({ kind: "ok", text: "Committed" });
+                      } catch (e) {
+                        report(e);
+                      }
+                    })();
+                  }}
+                >
+                  Commit
+                </button>
+              </>
             )}
             <button type="button" aria-label="Close panel" onClick={() => setRightPane(null)}>
               ×
@@ -2313,6 +2357,7 @@ export default function App() {
                           path?: string;
                         }>("computer.screenshot", {});
                         if (res.pending_approval) {
+                          await refreshApprovals();
                           setStatus({ kind: "ok", text: "Screenshot needs Acknowledge" });
                           return;
                         }
@@ -2329,8 +2374,16 @@ export default function App() {
                 {shot && (
                   <img
                     className="shot"
-                    alt="Primary screen"
+                    alt="Primary screen. Click to aim."
                     src={`data:image/bmp;base64,${shot}`}
+                    onClick={(event) => {
+                      const img = event.currentTarget;
+                      const rect = img.getBoundingClientRect();
+                      const px = ((event.clientX - rect.left) / rect.width) * img.naturalWidth;
+                      const py = ((event.clientY - rect.top) / rect.height) * img.naturalHeight;
+                      setClickX(String(Math.round(px * 4)));
+                      setClickY(String(Math.round(py * 4)));
+                    }}
                   />
                 )}
                 <div className="composer-meta">
@@ -2345,6 +2398,7 @@ export default function App() {
                             x: Number(clickX),
                             y: Number(clickY),
                           });
+                          if (res.pending_approval) await refreshApprovals();
                           setStatus({
                             kind: "ok",
                             text: res.pending_approval ? "Click needs Acknowledge" : `Clicked ${clickX},${clickY}`,
@@ -2373,6 +2427,7 @@ export default function App() {
                           const res = await call<{ pending_approval?: { id: string } }>("computer.type", {
                             text: typeText,
                           });
+                          if (res.pending_approval) await refreshApprovals();
                           setStatus({
                             kind: "ok",
                             text: res.pending_approval ? "Type needs Acknowledge" : "Typed",
@@ -2388,8 +2443,11 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      void call("computer.key", { key: "enter" }).then(
-                        () => setStatus({ kind: "ok", text: "Enter" }),
+                      void call<{ pending_approval?: { id: string } }>("computer.key", { key: "enter" }).then(
+                        async (res) => {
+                          if (res.pending_approval) await refreshApprovals();
+                          setStatus({ kind: "ok", text: res.pending_approval ? "Enter needs Acknowledge" : "Enter" });
+                        },
                         (e) => report(e),
                       );
                     }}
@@ -2418,6 +2476,12 @@ export default function App() {
                     placeholder="name"
                     aria-label="Worktree name"
                   />
+                  <input
+                    value={fileFilter}
+                    onChange={(e) => setFileFilter(e.target.value)}
+                    placeholder="Filter files"
+                    aria-label="Filter files"
+                  />
                 </div>
                 <div className="tree" ref={treeRef}>
                   {root === null ? (
@@ -2426,7 +2490,9 @@ export default function App() {
                     </div>
                   ) : (
                     <VirtualList
-                      items={flatRows}
+                      items={flatRows.filter((row) =>
+                        row.entry.name.toLowerCase().includes(fileFilter.trim().toLowerCase()),
+                      )}
                       rowHeight={22}
                       height={treeHeight}
                       className="tree-virtual"
