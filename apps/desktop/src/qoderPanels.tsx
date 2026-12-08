@@ -809,6 +809,78 @@ export function TaskBrowser() {
   );
 }
 
+export function MessageBody({ text }: { text: string }) {
+  const blocks = text.split(/```/);
+  return (
+    <div className="md">
+      {blocks.map((block, i) => {
+        if (i % 2 === 1) {
+          const nl = block.indexOf("\n");
+          const body = nl === -1 ? block : block.slice(nl + 1);
+          return <pre key={i} className="md-code">{body.replace(/\n$/, "")}</pre>;
+        }
+        return (
+          <div key={i}>
+            {block.split("\n").map((line, j) => {
+              if (!line.trim()) return <div key={j} className="md-gap" />;
+              if (line.startsWith("### ")) return <h3 key={j}>{inline(line.slice(4))}</h3>;
+              if (line.startsWith("## ")) return <h2 key={j}>{inline(line.slice(3))}</h2>;
+              if (line.startsWith("# ")) return <h1 key={j}>{inline(line.slice(2))}</h1>;
+              if (line.startsWith("- ") || line.startsWith("* ")) return <div key={j} className="md-li">{inline(line.slice(2))}</div>;
+              return <p key={j}>{inline(line)}</p>;
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function inline(text: string) {
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith("`") && part.endsWith("`")) return <code key={i}>{part.slice(1, -1)}</code>;
+    if (part.startsWith("**") && part.endsWith("**")) return <strong key={i}>{part.slice(2, -2)}</strong>;
+    return <span key={i}>{part}</span>;
+  });
+}
+
+export function ModelMenu({
+  options,
+  value,
+  onPick,
+  onManage,
+}: {
+  options: { id: string; label: string; model: string }[];
+  value: string;
+  onPick: (id: string) => void;
+  onManage: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const current = options.find((row) => row.id === value);
+  return (
+    <div className="pop">
+      <button type="button" className="model-quiet" onClick={() => setOpen((v) => !v)}>
+        {current ? `${current.label} · ${current.model}` : "Configure model"}
+      </button>
+      {open && (
+        <div className="pop-menu model-menu" role="menu">
+          <div className="nav-section">Models</div>
+          {options.map((row) => (
+            <button key={row.id} type="button" onClick={() => { onPick(row.id); setOpen(false); }}>
+              <strong>{row.label}</strong>
+              <span>{row.model}</span>
+            </button>
+          ))}
+          <button type="button" onClick={() => { setOpen(false); onManage(); }}>
+            <strong>Manage models</strong>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function AccessMenu({
   mode,
   onPick,

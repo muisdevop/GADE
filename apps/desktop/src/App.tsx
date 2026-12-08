@@ -44,6 +44,8 @@ import {
   AutomationsView,
   ContextMeter,
   Inspector,
+  MessageBody,
+  ModelMenu,
   SettingsShell,
   TaskBrowser,
   WorkspaceModal,
@@ -901,6 +903,26 @@ export default function App() {
   ]);
 
   useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const typing = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+      if (typing) return;
+      if (event.ctrlKey && event.altKey && event.key.toLowerCase() === "e") {
+        event.preventDefault();
+        setRightPane("files");
+      } else if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "j") {
+        event.preventDefault();
+        setDock("terminal");
+      } else if (event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === "t") {
+        event.preventDefault();
+        setRightPane("browser");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  useEffect(() => {
     const sync = () => {
       setProfileName(localStorage.getItem("gade.profile.name") ?? "");
       setPetOn(localStorage.getItem("gade.set.desktop-pet") === "1");
@@ -1709,16 +1731,14 @@ export default function App() {
         </button>
         <AccessMenu mode={mode} onPick={(next) => void changeMode(next)} />
         <span className="composer-spacer" />
-        <select
-          aria-label="Model"
-          className="model-quiet"
+        <ModelMenu
+          options={modelOptions.map((p) => ({ id: p.id, label: p.label, model: p.default_model }))}
           value={providerDefault ?? ""}
-          onChange={(e) => {
-            const id = e.target.value;
-            if (!id) {
-              setShellArea("settings");
-              return;
-            }
+          onManage={() => {
+            setSettingsPage("Models");
+            setShellArea("settings");
+          }}
+          onPick={(id) => {
             void (async () => {
               try {
                 await call("providers.set_default", { id });
@@ -1729,14 +1749,7 @@ export default function App() {
               }
             })();
           }}
-        >
-          <option value="">Configure model…</option>
-          {modelOptions.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.label} · {p.default_model}
-            </option>
-          ))}
-        </select>
+        />
         {agentPhase === "running" && (
           <button type="button" className="secondary" disabled={!root} onClick={() => void pauseAgent()}>
             Pause
@@ -2178,8 +2191,21 @@ export default function App() {
             <div className="transcript">
               {chat.map((m, i) => (
                 <div key={i} className={`bubble bubble-${m.role}`}>
-                  <div className="bubble-role">{m.role}</div>
-                  <div className="bubble-body">{m.content}</div>
+                  {m.role === "user" ? <div className="bubble-role">You</div> : null}
+                  <div className="bubble-body">
+                    <MessageBody text={m.content} />
+                  </div>
+                  {m.role === "assistant" && (
+                    <div className="msg-actions">
+                      <button
+                        type="button"
+                        className="linkish"
+                        onClick={() => void navigator.clipboard.writeText(m.content).then(() => setStatus({ kind: "ok", text: "Copied" }))}
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  )}
                   {m.meta?.links && m.meta.links.length > 0 && (
                     <div className="msg-links">
                       {m.meta.links.map((l, j) =>
