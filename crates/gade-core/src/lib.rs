@@ -21,7 +21,10 @@ pub mod tools;
 pub mod watch;
 pub mod workspace;
 
-use agent::{is_stub_command, mode_capabilities, mode_rank, run_stub, validate_mode};
+use agent::{
+    extract_tool_call, is_stub_command, mode_capabilities, mode_rank, proposals_from_tool, run_stub,
+    validate_mode,
+};
 use db::{GlobalDb, WorkspaceDb};
 use gade_platform::{atomic_write, content_hash};
 use ignore_walk::list_entries;
@@ -1148,6 +1151,73 @@ impl State {
         Ok(result)
     }
 
+    fn store_proposals(
+        &mut self,
+        session: &str,
+        mode: &str,
+        drafts: Vec<agent::ProposalDraft>,
+    ) -> Result<(String, Vec<Value>, Vec<Value>), (String, String)> {
+        let mut note = String::new();
+        let mut created = Vec::new();
+        let mut links = Vec::new();
+        let blocked: Vec<String> = drafts
+            .iter()
+            .filter_map(|draft| {
+                policy::denied_secret_path(&draft.path)
+                    .map(|reason| format!("{} ({reason})", draft.path))
+            })
+            .collect();
+        if !blocked.is_empty() {
+            let reason = format!(
+                "denied; nothing in this batch was written or proposed: {}",
+                blocked.join("; ")
+            );
+            return Ok((format!("\n{reason}"), created, vec![json!({ "kind": "denied", "reason": reason })]));
+        }
+        for draft in drafts {
+            let diags = gade_index::syntax_diagnostics(&draft.path, &draft.content);
+            note.push_str(&diag_note(&diags));
+            if matches!(mode, "semi" | "full") {
+                let path = self.workspace()?.ws.resolve(&draft.path)?;
+                let before = std::fs::read(&path).unwrap_or_default();
+                let base_hash = content_hash(&before);
+                let write = self.file_write(json!({
+                    "path": draft.path,
+                    "content": draft.content,
+                    "expected_hash": base_hash,
+                    "idem": format!("agent-write:{}:{}", draft.path, ulid::Ulid::new()),
+                }))?;
+                created.push(json!({
+                    "id": write.get("hash"),
+                    "path": draft.path,
+                    "applied": true,
+                    "write": write,
+                }));
+                links.push(json!({ "kind": "file", "path": draft.path, "applied": true }));
+                continue;
+            }
+            let path = self.workspace()?.ws.resolve(&draft.path)?;
+            let before = std::fs::read(&path).unwrap_or_default();
+            let base_hash = content_hash(&before);
+            let id = ulid::Ulid::new().to_string();
+            self.workspace()?.db.insert_proposal(
+                &id,
+                session,
+                &draft.path,
+                &base_hash,
+                &draft.content,
+            )?;
+            self.emit(
+                "proposal.created",
+                None,
+                json!({ "id": id, "path": draft.path, "base_hash": base_hash }),
+            )?;
+            created.push(json!({ "id": id, "path": draft.path, "applied": false }));
+            links.push(json!({ "kind": "proposal", "id": id, "path": draft.path }));
+        }
+        Ok((note, created, links))
+    }
+
     fn agent_send(&mut self, params: Value) -> Result<Value, (String, String)> {
         let text = required_str(&params, "text")?;
         let worktree_hint = optional_str(&params, "worktree");
@@ -1190,12 +1260,50 @@ impl State {
                     .and_then(|t| t.as_str())
                     .unwrap_or("(empty provider reply)")
                     .to_string();
+                let mut links = cites.clone();
+                let mut created = Vec::new();
+                let mut approval = None;
+                let mut tool_result = None;
+                if let Some(tool) = extract_tool_call(&reply) {
+                    if tool.name == "propose" || tool.name == "propose_edit" {
+                        match proposals_from_tool(&tool) {
+                            Ok(drafts) if mode != "chat" => {
+                                let (note, made, extra) =
+                                    self.store_proposals(&session, &mode, drafts)?;
+                                reply.push_str(&note);
+                                created = made;
+                                links.extend(extra);
+                            }
+                            Ok(_) => reply.push_str("\nChat mode cannot propose edits. Switch to Review."),
+                            Err(err) => reply.push_str(&format!("\n{err}")),
+                        }
+                    } else {
+                        match self.invoke_tool(&mode, &session, &tool.name, tool.args)? {
+                            ToolOutcome::Ran(v) => {
+                                let _ = self.record_tool_body(&session, &tool.name, &v);
+                                reply.push_str(&format!("\n\nTool {} finished.", tool.name));
+                                links.push(json!({ "kind": "tool", "tool": tool.name }));
+                                tool_result = Some(v);
+                            }
+                            ToolOutcome::Pending(a) => {
+                                reply.push_str(&format!("\n\nWaiting for approval · {}.", tool.name));
+                                links.push(json!({ "kind": "approval", "id": a.get("id"), "tool": tool.name }));
+                                approval = Some(a);
+                            }
+                            ToolOutcome::Denied(reason) => {
+                                reply.push_str(&format!("\n\nDenied: {reason}"));
+                                links.push(json!({ "kind": "denied", "tool": tool.name, "reason": reason }));
+                                tool_result = Some(json!({ "denied": true, "reason": reason }));
+                            }
+                        }
+                    }
+                }
                 reply.push_str(&citation_footer(&cites));
                 let meta = json!({
                     "provider": pid,
                     "latency_ms": chat.get("latency_ms"),
                     "streamed": chat.get("streamed"),
-                    "links": cites,
+                    "links": links,
                 });
                 self.workspace()?
                     .db
@@ -1208,7 +1316,9 @@ impl State {
                 self.touch_snapshot();
                 return Ok(json!({
                     "reply": reply,
-                    "proposals": [],
+                    "proposals": created,
+                    "approval": approval,
+                    "tool": tool_result,
                     "mode": mode,
                     "provider": pid,
                     "context": extra,

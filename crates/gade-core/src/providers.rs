@@ -91,12 +91,13 @@ pub fn build_chat_request(family: &str, model: &str, user_text: &str) -> Result<
         "anthropic" => Ok(json!({
             "model": model,
             "max_tokens": 1024,
+            "system": crate::agent::SYSTEM_PROMPT,
             "messages": [{ "role": "user", "content": user_text }],
         })),
         "openai" => Ok(json!({
             "model": model,
             "messages": [
-                { "role": "system", "content": "You are GADE's coding agent." },
+                { "role": "system", "content": crate::agent::SYSTEM_PROMPT },
                 { "role": "user", "content": user_text }
             ],
         })),

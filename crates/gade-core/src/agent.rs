@@ -195,6 +195,84 @@ pub fn validate_mode(mode: &str) -> bool {
 }
 
 /// True when the user message is the local stub DSL / JSON tool form (no live model needed).
+pub const SYSTEM_PROMPT: &str = "\
+You are GADE's coding agent on the user's machine. \
+Answer in plain prose. When you need one tool, end the reply with a single JSON object and nothing after it. \
+Tools: read_file {path}, list_dir {path}, search {query}, memory_get, git_status, git_diff, \
+exec {command}, computer_screenshot, computer_click {x,y}, computer_type {text}, computer_key {key}, \
+propose_edit {path,content}. \
+Exec and computer actions may wait for approval. Do not invent tools. One tool per reply.";
+
+/// Pull the first `{"tool":...}` object out of a model reply, including a fenced block.
+pub fn extract_tool_call(text: &str) -> Option<ToolRequest> {
+    if let Some(fenced) = fenced_block(text) {
+        if let Some(req) = tool_from_json(fenced) {
+            return Some(req);
+        }
+    }
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            if let Some(end) = matching_brace(text, i) {
+                if let Some(req) = tool_from_json(&text[i..=end]) {
+                    return Some(req);
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn fenced_block(text: &str) -> Option<&str> {
+    let start = text.find("```")?;
+    let rest = &text[start + 3..];
+    let rest = rest.trim_start_matches("json").trim_start_matches('\n');
+    let end = rest.find("```")?;
+    Some(rest[..end].trim())
+}
+
+fn matching_brace(text: &str, open: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut escape = false;
+    for (idx, byte) in bytes.iter().enumerate().skip(open) {
+        if in_str {
+            if escape {
+                escape = false;
+            } else if *byte == b'\\' {
+                escape = true;
+            } else if *byte == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match *byte {
+            b'"' => in_str = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn tool_from_json(raw: &str) -> Option<ToolRequest> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    let name = value.get("tool").and_then(|t| t.as_str())?.to_string();
+    if name.is_empty() {
+        return None;
+    }
+    Some(ToolRequest { name, args: value })
+}
+
 pub fn is_stub_command(text: &str) -> bool {
     let t = text.trim();
     if t.starts_with("search ") || t.starts_with("read ") || t.starts_with("propose ") {
@@ -222,6 +300,10 @@ pub fn mode_capabilities(mode: &str) -> Value {
         "sandboxed_available": gade_platform::sandbox::available(),
         "sandboxed_status": gade_platform::sandbox::STATUS_CODE,
     })
+}
+
+pub(crate) fn proposals_from_tool(tool: &ToolRequest) -> Result<Vec<ProposalDraft>, String> {
+    parse_propose_json(&tool.args)
 }
 
 fn parse_propose_json(v: &Value) -> Result<Vec<ProposalDraft>, String> {
@@ -256,4 +338,30 @@ fn parse_propose_json(v: &Value) -> Result<Vec<ProposalDraft>, String> {
         .ok_or("propose needs content")?
         .to_string();
     Ok(vec![ProposalDraft { path, content }])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_a_fenced_tool_call() {
+        let text = "I'll read it.\n```json\n{\"tool\":\"read_file\",\"path\":\"src/main.rs\"}\n```";
+        let tool = extract_tool_call(text).unwrap();
+        assert_eq!(tool.name, "read_file");
+        assert_eq!(tool.args["path"], "src/main.rs");
+    }
+
+    #[test]
+    fn extracts_a_bare_tool_object() {
+        let text = "click {\"tool\":\"computer_click\",\"x\":12,\"y\":40} thanks";
+        let tool = extract_tool_call(text).unwrap();
+        assert_eq!(tool.name, "computer_click");
+        assert_eq!(tool.args["x"], 12);
+    }
+
+    #[test]
+    fn ignores_prose_without_a_tool() {
+        assert!(extract_tool_call("No tool here, just {not json").is_none());
+    }
 }
