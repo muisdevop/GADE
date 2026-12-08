@@ -1618,6 +1618,11 @@ export default function App() {
     }
   };
 
+  const contextPct = Math.min(
+    99,
+    Math.round((chat.reduce((n, m) => n + m.content.length, 0) + chatInput.length) / 80),
+  );
+
   const modelOptions = (presets.length > 0 ? presets : QWEN_FALLBACK).slice().sort(
     (a, b) => Number(!a.id.startsWith("qwencloud")) - Number(!b.id.startsWith("qwencloud")),
   );
@@ -1642,7 +1647,7 @@ export default function App() {
               void sendChat();
             }
           }}
-          placeholder="Press and hold to dictate, or type the goal, scope, and how to verify…"
+          placeholder="Press and hold the mouse to dictate text"
           rows={3}
         />
         <button
@@ -1700,9 +1705,10 @@ export default function App() {
           <IconPlus />
         </button>
         <AccessMenu mode={mode} onPick={(next) => void changeMode(next)} />
+        <span className="composer-spacer" />
         <select
           aria-label="Model"
-          className="composer-chip"
+          className="model-quiet"
           value={providerDefault ?? ""}
           onChange={(e) => {
             const id = e.target.value;
@@ -1728,34 +1734,36 @@ export default function App() {
             </option>
           ))}
         </select>
-        <select
-          className="composer-chip"
-          aria-label="Execution location"
-          value={boundWorktree}
-          onChange={(e) => void bindWorktree(e.target.value)}
-          disabled={!root}
-        >
-          <option value="">Local</option>
-          {managedWorktrees.map((row) => (
-            <option key={row.path} value={row.path}>
-              Worktree · {row.branch || baseName(row.path)}
-            </option>
-          ))}
-        </select>
         {agentPhase === "running" && (
           <button type="button" className="secondary" disabled={!root} onClick={() => void pauseAgent()}>
             Pause
           </button>
         )}
       </div>
+      <div className="composer-foot">
+        <label className="local-check">
+          <input type="checkbox" checked={!boundWorktree} readOnly />
+          <select
+            aria-label="Execution location"
+            value={boundWorktree}
+            onChange={(e) => void bindWorktree(e.target.value)}
+            disabled={!root}
+          >
+            <option value="">Local</option>
+            {managedWorktrees.map((row) => (
+              <option key={row.path} value={row.path}>
+                {row.branch || baseName(row.path)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <ContextMeter
+          pct={contextPct}
+          chatChars={chat.reduce((n, m) => n + m.content.length, 0)}
+          systemGuess={8}
+        />
+      </div>
     </div>
-  );
-
-  const contextPct = Math.min(
-    99,
-    Math.round(
-      (chat.reduce((n, m) => n + m.content.length, 0) + chatInput.length) / 80,
-    ),
   );
 
   return (
@@ -2666,7 +2674,6 @@ export default function App() {
           {status.text}
         </span>
         <span className="status-meta">
-          <span className="muted">Local</span>
           <span className="status-counts">
             <span>Review {proposals.length}</span>
             <span>Attention {attentionCount}</span>
@@ -2674,14 +2681,6 @@ export default function App() {
           <button type="button" className="linkish" onClick={() => toggleDock("terminal")}>
             Terminal
           </button>
-          <button type="button" className="linkish" onClick={() => setWsModal(true)}>
-            New workspace
-          </button>
-          <ContextMeter
-            pct={contextPct}
-            chatChars={chat.reduce((n, m) => n + m.content.length, 0)}
-            systemGuess={8}
-          />
           <details
             className="status-more"
             onToggle={(event) => {

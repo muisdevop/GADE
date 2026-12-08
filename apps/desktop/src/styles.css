@@ -61,59 +61,62 @@ body,
 .app.with-nav {
   height: 100%;
   display: grid;
-  grid-template-columns: 56px 260px minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) 30px;
+  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) 22px;
   grid-template-areas:
-    "rail nav stage"
-    "status status status";
-  background:
-    radial-gradient(1200px 600px at 70% -10%, rgba(91, 140, 255, 0.08), transparent 55%),
-    var(--bg);
+    "nav stage"
+    "status status";
+  background: var(--bg);
 }
 
 .app.with-review {
-  grid-template-columns: 56px 260px minmax(0, 1fr) minmax(340px, 42vw);
+  grid-template-columns: 248px minmax(0, 1fr) minmax(300px, 36vw);
   grid-template-areas:
-    "rail nav stage review"
-    "status status status status";
+    "nav stage review"
+    "status status status";
 }
 
 .rail {
-  grid-area: rail;
+  position: fixed;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 30;
+  width: 40px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 12px 0;
-  background: color-mix(in srgb, var(--panel) 92%, #000);
-  border-right: 1px solid var(--border);
+  gap: 2px;
+  padding: 8px 4px;
+  background: #f3f3f4;
+  color: #1c1c1f;
+  border: none;
+  border-radius: 14px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
 }
 
 .rail-btn {
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   display: grid;
   place-items: center;
-  border-radius: 10px;
+  border-radius: 8px;
   background: transparent;
-  border: 1px solid transparent;
-  color: var(--muted);
+  border: none;
+  color: #2a2a2e;
   padding: 0;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
 }
 
 .rail-btn:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
+  background: #e6e6e8;
+  color: #111;
   border-color: transparent;
 }
 
 .rail-btn.active {
-  background: var(--active);
-  color: var(--text);
-  border-color: var(--border-strong);
+  background: #dedee2;
+  color: #111;
+  border-color: transparent;
 }
 
 .rail-spacer {
@@ -122,11 +125,12 @@ body,
 
 .nav {
   grid-area: nav;
-  background: var(--panel);
+  background: #121214;
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   min-height: 0;
+  padding-left: 44px;
 }
 
 .nav-head {
@@ -144,11 +148,11 @@ body,
 }
 
 .nav-section {
-  padding: 10px 12px 4px;
+  padding: 14px 12px 4px;
   color: var(--muted);
-  font-size: var(--type-meta);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+  font-size: 12px;
+  text-transform: none;
+  letter-spacing: 0;
 }
 
 .nav-list {
@@ -1104,8 +1108,8 @@ button.primary {
 
 .access-chip.full {
   color: var(--accent-danger);
-  border-color: color-mix(in srgb, var(--accent-danger) 50%, var(--border));
-  background: color-mix(in srgb, var(--accent-danger) 12%, transparent);
+  border: none;
+  background: transparent;
 }
 
 .ws-dot {
@@ -1960,10 +1964,61 @@ summary:focus-visible {
 }
 
 .q-composer {
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--raised);
-  box-shadow: var(--shadow);
+  margin: 0 16px 12px;
+  border: 1px solid #2a2a2e;
+  border-radius: 16px;
+  background: #1a1a1e;
+  box-shadow: none;
+}
+
+.q-composer textarea {
+  background: transparent;
+  border: none;
+  min-height: 64px;
+}
+
+.composer-spacer {
+  flex: 1;
+}
+
+.model-quiet {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 12px;
+  max-width: 220px;
+}
+
+.composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px 2px;
+}
+
+.local-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.local-check select {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font: inherit;
+}
+
+.access-chip {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+.home .q-composer {
+  margin: 0;
 }
 
 .home .q-composer {

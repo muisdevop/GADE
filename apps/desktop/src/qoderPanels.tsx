@@ -782,7 +782,7 @@ export function AccessMenu({
 }) {
   const [open, setOpen] = useState(false);
   const label =
-    mode === "full" ? "Full access" : mode === "semi" ? "Auto approve" : mode === "chat" ? "Chat only" : "Ask every time";
+    mode === "full" ? "⚠ Full access" : mode === "semi" ? "Auto approve" : mode === "chat" ? "Chat only" : "Ask every time";
   return (
     <div className="pop">
       <button
