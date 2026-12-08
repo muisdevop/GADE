@@ -65,7 +65,9 @@ type ShellArea =
   | "attention"
   | "automations"
   | "extensions"
-  | "settings";
+  | "settings"
+  | "rewards"
+  | "invite";
 
 type Status = { kind: "idle" | "ok" | "error" | "busy"; text: string };
 
@@ -147,6 +149,57 @@ const QWEN_FALLBACK: Preset[] = [
     secret_name: "provider-qwencloud",
   },
 ];
+
+function RewardsPanel() {
+  const [text, setText] = useState("Loading rewards…");
+  useEffect(() => {
+    void call<{ points?: number; turns?: number }>("rewards.status")
+      .then((res) => setText(`${res.points ?? 0} points from ${res.turns ?? 0} turns. 10 points per message you send.`))
+      .catch((e) => setText(faultText(e)));
+  }, []);
+  return (
+    <div className="area-pane">
+      <h1 className="area-title">Rewards</h1>
+      <p className="home-sub">{text}</p>
+    </div>
+  );
+}
+
+function InvitePanel() {
+  const [rows, setRows] = useState<{ code?: string }[]>([]);
+  const [note, setNote] = useState("");
+  const load = () => {
+    void call<{ invites?: { code?: string }[] }>("invite.list")
+      .then((res) => setRows(res.invites ?? []))
+      .catch((e) => setNote(faultText(e)));
+  };
+  useEffect(load, []);
+  return (
+    <div className="area-pane">
+      <h1 className="area-title">Invite friends</h1>
+      <p className="home-sub">A code is written into this workspace at .gade/invites.json. Share the code. It does not create an account.</p>
+      <button
+        type="button"
+        className="primary"
+        onClick={() => {
+          void call<{ code?: string }>("invite.create")
+            .then(async (res) => {
+              if (res.code) await navigator.clipboard.writeText(res.code).catch(() => undefined);
+              setNote(res.code ? `Created ${res.code}` : "Created");
+              load();
+            })
+            .catch((e) => setNote(faultText(e)));
+        }}
+      >
+        Create invite
+      </button>
+      {rows.map((row) => (
+        <div key={row.code} className="insp-row">{row.code}</div>
+      ))}
+      {note && <p className="muted">{note}</p>}
+    </div>
+  );
+}
 
 function presetActionLabel(preset: Preset): string {
   if (preset.id === "qwencloud") return "Save Qwen";
@@ -1777,6 +1830,19 @@ export default function App() {
           pct={contextPct}
           chatChars={chat.reduce((n, m) => n + m.content.length, 0)}
           systemGuess={8}
+          onCompress={() => {
+            void (async () => {
+              try {
+                const res = await call<{ messages?: number }>("context.compact", {});
+                setStatus({
+                  kind: "ok",
+                  text: `Context checked · ${res.messages ?? 0} messages kept`,
+                });
+              } catch (e) {
+                report(e);
+              }
+            })();
+          }}
         />
       </div>
     </div>
@@ -2080,6 +2146,13 @@ export default function App() {
               </div>
             </div>
           </div>
+        )}
+
+        {shellArea === "rewards" && (
+          <RewardsPanel />
+        )}
+        {shellArea === "invite" && (
+          <InvitePanel />
         )}
 
         {shellArea === "settings" && (
@@ -2867,8 +2940,8 @@ export default function App() {
         <div className="account-menu">
           <button type="button" onClick={() => { setAccountOpen(false); setSettingsPage("General"); setShellArea("settings"); }}>Settings</button>
           <button type="button" onClick={() => { setAccountOpen(false); setSettingsPage("Profile"); setShellArea("settings"); }}>Profile</button>
-          <button type="button" onClick={() => { setAccountOpen(false); setStatus({ kind: "idle", text: "Rewards stay on the Qoder account. GADE has no rewards balance." }); }}>Rewards center</button>
-          <button type="button" onClick={() => { setAccountOpen(false); setStatus({ kind: "idle", text: "Invite is not connected on this desktop build." }); }}>Invite friends</button>
+          <button type="button" onClick={() => { setAccountOpen(false); setShellArea("rewards"); }}>Rewards center</button>
+          <button type="button" onClick={() => { setAccountOpen(false); setShellArea("invite"); }}>Invite friends</button>
           <button type="button" onClick={() => {
             const next = localStorage.getItem("gade.set.desktop-pet") === "1" ? "0" : "1";
             localStorage.setItem("gade.set.desktop-pet", next);

@@ -920,7 +920,17 @@ export function AccessMenu({
   );
 }
 
-export function ContextMeter({ pct, chatChars, systemGuess }: { pct: number; chatChars: number; systemGuess: number }) {
+export function ContextMeter({
+  pct,
+  chatChars,
+  systemGuess,
+  onCompress,
+}: {
+  pct: number;
+  chatChars: number;
+  systemGuess: number;
+  onCompress?: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const msg = Math.max(0, pct - systemGuess);
   return (
@@ -937,7 +947,14 @@ export function ContextMeter({ pct, chatChars, systemGuess }: { pct: number; cha
           <div className="insp-row">System prompt · {systemGuess}%</div>
           <div className="insp-row">Messages · {msg}% · {chatChars} chars</div>
           <div className="insp-row">Tools · 1%</div>
-          <button type="button" className="secondary" onClick={() => setOpen(false)}>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              setOpen(false);
+              onCompress?.();
+            }}
+          >
             Compress context
           </button>
         </div>

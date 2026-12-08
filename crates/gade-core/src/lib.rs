@@ -7,6 +7,7 @@ mod diagnostics;
 pub mod diff;
 pub mod export_ts;
 pub mod git;
+mod local_account;
 pub mod ignore_walk;
 mod index_api;
 mod index_worker;
@@ -942,6 +943,40 @@ impl State {
 
             "session.snapshot" => self.session_snapshot(),
             "session.restore" => self.session_restore(),
+
+            "context.compact" => {
+                self.compact_context()?;
+                let session = self.workspace()?.session_id.clone();
+                let messages = self.workspace()?.db.list_messages(&session, 500)?;
+                Ok(json!({ "ok": true, "messages": messages.len() }))
+            }
+
+            "rewards.status" => {
+                let session = self.workspace()?.session_id.clone();
+                let messages = self.workspace()?.db.list_messages(&session, 500)?;
+                let turns = messages
+                    .iter()
+                    .filter(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
+                    .count();
+                Ok(json!({
+                    "points": local_account::points_for(turns),
+                    "turns": turns,
+                }))
+            }
+
+            "invite.create" => {
+                let root = self.workspace()?.ws.root().to_path_buf();
+                let nonce = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                local_account::create_invite(&root, nonce).map_err(|e| ("IO".into(), e))
+            }
+
+            "invite.list" => {
+                let root = self.workspace()?.ws.root().to_path_buf();
+                local_account::list_invites(&root).map_err(|e| ("IO".into(), e))
+            }
 
             "diagnostics.run" => self.diagnostics_run(&params),
             "diagnostics.list" => self.diagnostics_list(),
@@ -3216,6 +3251,37 @@ mod tests {
         assert!(resp.ok, "{:?}", resp.error);
         let body = resp.result.unwrap();
         assert_eq!(body["tool"]["denied"], true);
+    }
+
+    #[test]
+    fn integration_rewards_follow_user_turns() {
+        let g = lock_env();
+        let (mut st, _dir) = open("rewards", &g);
+        let sent = st.dispatch(req(2, "agent.send", json!({ "text": "search main" })));
+        assert!(sent.ok, "{:?}", sent.error);
+        let status = st.dispatch(req(3, "rewards.status", json!({})));
+        assert!(status.ok, "{:?}", status.error);
+        let body = status.result.unwrap();
+        assert_eq!(body["turns"], 1);
+        assert_eq!(body["points"], 10);
+    }
+
+    #[test]
+    fn functional_invite_roundtrip_and_compact() {
+        let g = lock_env();
+        let (mut st, dir) = open("invite", &g);
+        let created = st.dispatch(req(2, "invite.create", json!({})));
+        assert!(created.ok, "{:?}", created.error);
+        let code = created.result.as_ref().unwrap()["code"].as_str().unwrap().to_string();
+        assert!(code.starts_with("gade-"));
+        let listed = st.dispatch(req(3, "invite.list", json!({})));
+        assert!(listed.ok, "{:?}", listed.error);
+        let invites = listed.result.unwrap()["invites"].as_array().unwrap().clone();
+        assert!(invites.iter().any(|row| row["code"] == code));
+        assert!(dir.join(".gade").join("invites.json").is_file());
+        let compact = st.dispatch(req(4, "context.compact", json!({})));
+        assert!(compact.ok, "{:?}", compact.error);
+        assert_eq!(compact.result.unwrap()["ok"], true);
     }
 
     #[test]
