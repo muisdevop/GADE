@@ -195,6 +195,28 @@ pub fn validate_mode(mode: &str) -> bool {
 }
 
 /// True when the user message is the local stub DSL / JSON tool form (no live model needed).
+/// One user message may trigger this many extra model calls after a tool result.
+pub const MAX_FOLLOWUPS: u32 = 2;
+
+pub fn should_follow_up(outcome: &str, followups_done: u32) -> bool {
+    outcome == "ran" && followups_done < MAX_FOLLOWUPS
+}
+
+pub fn followup_after_tool(user: &str, tool: &str, result: &str) -> String {
+    format!(
+        "The user asked:\n{user}\n\nTool {tool} returned:\n{result}\n\nContinue the task. Call one tool the same way, or answer in prose if you are done."
+    )
+}
+
+pub fn tool_result_for_prompt(value: &Value) -> String {
+    let mut clone = value.clone();
+    if let Some(obj) = clone.as_object_mut() {
+        obj.remove("preview_bmp_base64");
+    }
+    let raw = serde_json::to_string(&clone).unwrap_or_default();
+    raw.chars().take(2000).collect()
+}
+
 pub const SYSTEM_PROMPT: &str = "\
 You are GADE's coding agent on the user's machine. \
 Answer in plain prose. When you need one tool, end the reply with a single JSON object and nothing after it. \
@@ -363,5 +385,20 @@ mod tests {
     #[test]
     fn ignores_prose_without_a_tool() {
         assert!(extract_tool_call("No tool here, just {not json").is_none());
+    }
+
+    #[test]
+    fn followup_stops_after_the_cap_and_on_approval() {
+        assert!(should_follow_up("ran", 0));
+        assert!(should_follow_up("ran", 1));
+        assert!(!should_follow_up("ran", 2));
+        assert!(!should_follow_up("pending", 0));
+        assert!(!should_follow_up("denied", 0));
+        let prompt = followup_after_tool("fix the test", "read_file", "{\"path\":\"a.rs\"}");
+        assert!(prompt.contains("fix the test"));
+        assert!(prompt.contains("read_file"));
+        let trimmed = tool_result_for_prompt(&json!({"preview_bmp_base64": "abc", "path": "shot.bmp"}));
+        assert!(!trimmed.contains("abc"));
+        assert!(trimmed.contains("shot.bmp"));
     }
 }

@@ -23,8 +23,8 @@ pub mod watch;
 pub mod workspace;
 
 use agent::{
-    extract_tool_call, is_stub_command, mode_capabilities, mode_rank, proposals_from_tool, run_stub,
-    validate_mode,
+    extract_tool_call, followup_after_tool, is_stub_command, mode_capabilities, mode_rank,
+    proposals_from_tool, run_stub, should_follow_up, tool_result_for_prompt, validate_mode,
 };
 use db::{GlobalDb, WorkspaceDb};
 use gade_platform::{atomic_write, content_hash};
@@ -1294,55 +1294,86 @@ impl State {
                 if !extra.is_empty() {
                     prompt.push_str(&extra);
                 }
-                let chat = self.handle("providers.chat", json!({ "id": pid, "text": prompt }))?;
-                let mut reply = chat
-                    .get("text")
-                    .and_then(|t| t.as_str())
-                    .unwrap_or("(empty provider reply)")
-                    .to_string();
+                let mut reply = String::new();
                 let mut links = cites.clone();
                 let mut created = Vec::new();
                 let mut approval = None;
                 let mut tool_result = None;
-                if let Some(tool) = extract_tool_call(&reply) {
+                let mut latency_ms: u64 = 0;
+                let mut input_tokens: u64 = 0;
+                let mut output_tokens: u64 = 0;
+                let mut streamed = false;
+                let mut followups = 0u32;
+                loop {
+                    if self.cancelled.load(Ordering::SeqCst) {
+                        reply.push_str("\n\nStopped.");
+                        break;
+                    }
+                    let chat = self.handle("providers.chat", json!({ "id": pid, "text": prompt }))?;
+                    latency_ms += chat.get("latency_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+                    input_tokens += chat.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+                    output_tokens += chat.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+                    streamed = streamed || chat.get("streamed").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let piece = chat
+                        .get("text")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("(empty provider reply)")
+                        .to_string();
+                    if !reply.is_empty() {
+                        reply.push_str("\n\n");
+                    }
+                    reply.push_str(&piece);
+                    let Some(tool) = extract_tool_call(&piece) else {
+                        break;
+                    };
                     if tool.name == "propose" || tool.name == "propose_edit" {
                         match proposals_from_tool(&tool) {
                             Ok(drafts) if mode != "chat" => {
-                                let (note, made, extra) =
+                                let (note, made, extra_links) =
                                     self.store_proposals(&session, &mode, drafts)?;
                                 reply.push_str(&note);
-                                created = made;
-                                links.extend(extra);
+                                created.extend(made);
+                                links.extend(extra_links);
                             }
                             Ok(_) => reply.push_str("\nChat mode cannot propose edits. Switch to Review."),
                             Err(err) => reply.push_str(&format!("\n{err}")),
                         }
-                    } else {
-                        match self.invoke_tool(&mode, &session, &tool.name, tool.args)? {
-                            ToolOutcome::Ran(v) => {
-                                let _ = self.record_tool_body(&session, &tool.name, &v);
-                                reply.push_str(&format!("\n\nTool {} finished.", tool.name));
-                                links.push(json!({ "kind": "tool", "tool": tool.name }));
-                                tool_result = Some(v);
-                            }
-                            ToolOutcome::Pending(a) => {
-                                reply.push_str(&format!("\n\nWaiting for approval · {}.", tool.name));
-                                links.push(json!({ "kind": "approval", "id": a.get("id"), "tool": tool.name }));
-                                approval = Some(a);
-                            }
-                            ToolOutcome::Denied(reason) => {
-                                reply.push_str(&format!("\n\nDenied: {reason}"));
-                                links.push(json!({ "kind": "denied", "tool": tool.name, "reason": reason }));
-                                tool_result = Some(json!({ "denied": true, "reason": reason }));
-                            }
-                        }
+                        break;
                     }
+                    let outcome = match self.invoke_tool(&mode, &session, &tool.name, tool.args.clone())? {
+                        ToolOutcome::Ran(v) => {
+                            let _ = self.record_tool_body(&session, &tool.name, &v);
+                            reply.push_str(&format!("\n\nTool {} finished.", tool.name));
+                            links.push(json!({ "kind": "tool", "tool": tool.name }));
+                            tool_result = Some(v);
+                            "ran"
+                        }
+                        ToolOutcome::Pending(a) => {
+                            reply.push_str(&format!("\n\nWaiting for approval · {}.", tool.name));
+                            links.push(json!({ "kind": "approval", "id": a.get("id"), "tool": tool.name }));
+                            approval = Some(a);
+                            "pending"
+                        }
+                        ToolOutcome::Denied(reason) => {
+                            reply.push_str(&format!("\n\nDenied: {reason}"));
+                            links.push(json!({ "kind": "denied", "tool": tool.name, "reason": reason }));
+                            tool_result = Some(json!({ "denied": true, "reason": reason }));
+                            "denied"
+                        }
+                    };
+                    if !should_follow_up(outcome, followups) {
+                        break;
+                    }
+                    let result = tool_result.as_ref().map(tool_result_for_prompt).unwrap_or_default();
+                    followups += 1;
+                    prompt = followup_after_tool(&text, &tool.name, &result);
                 }
                 reply.push_str(&citation_footer(&cites));
                 let meta = json!({
                     "provider": pid,
-                    "latency_ms": chat.get("latency_ms"),
-                    "streamed": chat.get("streamed"),
+                    "latency_ms": latency_ms,
+                    "streamed": streamed,
+                    "followups": followups,
                     "links": links,
                 });
                 self.workspace()?
@@ -1364,9 +1395,10 @@ impl State {
                     "context": extra,
                     "citations": cites,
                     "usage": {
-                        "latency_ms": chat.get("latency_ms"),
-                        "input_tokens": chat.get("input_tokens"),
-                        "output_tokens": chat.get("output_tokens"),
+                        "latency_ms": latency_ms,
+                        "input_tokens": input_tokens,
+                        "output_tokens": output_tokens,
+                        "followups": followups,
                     },
                 }));
             }
