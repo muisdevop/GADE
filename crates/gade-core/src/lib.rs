@@ -125,6 +125,11 @@ impl State {
                 "protocol": protocol::PROTOCOL,
             })),
 
+            "app.paths" => Ok(json!({
+                "data_dir": gade_platform::data_dir().to_string_lossy(),
+                "workspace": self.workspace.as_ref().map(|w| w.ws.root().to_string_lossy().to_string()),
+            })),
+
             "workspace.open" => {
                 let path = required_str(&params, "path")?;
                 self.open_workspace(&path, false)

@@ -308,6 +308,9 @@ export default function App() {
   const [actionModal, setActionModal] = useState(false);
   const [actions, setActions] = useState<QuickAction[]>(() => loadActions());
   const [accountOpen, setAccountOpen] = useState(false);
+  const [settingsPage, setSettingsPage] = useState("General");
+  const [openWith, setOpenWith] = useState(false);
+  const [moreTools, setMoreTools] = useState(false);
   const [coreDown, setCoreDown] = useState(false);
   const [execTier, setExecTier] = useState("direct");
   const [worktrees, setWorktrees] = useState<{ path: string; branch?: string }[]>([]);
@@ -1766,6 +1769,26 @@ export default function App() {
     </div>
   );
 
+  const openOutside = async (kind: "explorer" | "wt") => {
+    if (!root) {
+      setStatus({ kind: "error", text: "Open a workspace first." });
+      return;
+    }
+    const quoted = root.replaceAll('"', "");
+    const command = kind === "explorer" ? `explorer "${quoted}"` : `wt -d "${quoted}"`;
+    try {
+      const res = await call<{ pending_approval?: { id: string } }>("terminal.run", { command, pty: false });
+      if (res.pending_approval) {
+        await refreshApprovals();
+        setStatus({ kind: "ok", text: "Opening that app needs Acknowledge" });
+      } else {
+        setStatus({ kind: "ok", text: kind === "explorer" ? "Opened File Explorer" : "Opened Windows Terminal" });
+      }
+    } catch (e) {
+      report(e);
+    }
+  };
+
   return (
     <div className={`app with-nav${showReview ? " with-review" : ""}`}>
       <nav className="rail" aria-label="GADE dock">
@@ -2048,6 +2071,7 @@ export default function App() {
 
         {shellArea === "settings" && (
           <SettingsShell
+            initialPage={settingsPage}
             onBack={() => setShellArea(chat.length ? "task" : "home")}
             models={
               <ProviderChrome configured={false} providerId={providerDefault} forceOpen>
@@ -2123,6 +2147,18 @@ export default function App() {
               <span className="task-title">{taskTitle}</span>
               <span className={`phase phase-${agentPhase}`}>{phaseLabel}</span>
               <span className="top-spacer" />
+              <div className="pop">
+                <button type="button" className="icon-btn" title="Open with" onClick={() => setOpenWith((v) => !v)}>
+                  Folder
+                </button>
+                {openWith && (
+                  <div className="pop-menu open-with">
+                    <button type="button" onClick={() => { setOpenWith(false); void openOutside("explorer"); }}>File Explorer</button>
+                    <button type="button" onClick={() => { setOpenWith(false); setRightPane("editor"); }}>Editor</button>
+                    <button type="button" onClick={() => { setOpenWith(false); void openOutside("wt"); }}>Windows Terminal</button>
+                  </div>
+                )}
+              </div>
               <button
                 type="button"
                 className="linkish"
@@ -2339,27 +2375,28 @@ export default function App() {
                 </button>
                 <button type="button" className="tool-tile" onClick={startNewTask}>
                   Open side task
-                  <span className="meta">Temporary task in this workspace</span>
+                  <span className="meta">This is a temporary task and will be discarded</span>
                 </button>
                 <button type="button" className="tool-tile" onClick={() => setRightPane("browser")}>
                   Open built-in browser
                   <span className="meta">Ctrl+T</span>
                 </button>
-                <button type="button" className="tool-tile" onClick={() => setRightPane("computer")}>
-                  Computer use
-                  <span className="meta">Screenshot, click, type — asks unless Full access</span>
-                </button>
-                <button
-                  type="button"
-                  className="tool-tile"
-                  onClick={() => {
-                    toggleDock("terminal");
-                    setStatus({ kind: "ok", text: "Terminal in More · footer" });
-                  }}
-                >
+                <button type="button" className="tool-tile" onClick={() => { setDock("terminal"); setRightPane(null); }}>
                   Open terminal
                   <span className="meta">Ctrl+Shift+J</span>
                 </button>
+                <div className="pop">
+                  <button type="button" className="tool-tile" onClick={() => setMoreTools((v) => !v)}>
+                    More tools
+                  </button>
+                  {moreTools && (
+                    <div className="pop-menu">
+                      <button type="button" onClick={() => { setMoreTools(false); setRightPane("computer"); }}>Computer use</button>
+                      <button type="button" onClick={() => { setMoreTools(false); setRightPane("review"); }}>Review</button>
+                      <button type="button" onClick={() => { setMoreTools(false); void openOutside("explorer"); }}>File Explorer</button>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
             {rightPane === "browser" && <TaskBrowser />}
@@ -2510,7 +2547,8 @@ export default function App() {
                 <div className="tree" ref={treeRef}>
                   {root === null ? (
                     <div className="empty-state">
-                      <span className="empty-title">Open a workspace</span>
+                      <span className="empty-title">Choose a file</span>
+                      <p>Open a workspace, then pick a file from the tree to preview it here.</p>
                     </div>
                   ) : (
                     <VirtualList
@@ -2801,15 +2839,20 @@ export default function App() {
       )}
       {accountOpen && (
         <div className="account-menu">
-          <button type="button" onClick={() => { setAccountOpen(false); setShellArea("settings"); }}>
-            Settings
-          </button>
-          <button type="button" onClick={() => { setAccountOpen(false); setShellArea("attention"); }}>
-            My Attention
-          </button>
-          <button type="button" onClick={() => setAccountOpen(false)}>
-            Close
-          </button>
+          <button type="button" onClick={() => { setAccountOpen(false); setSettingsPage("General"); setShellArea("settings"); }}>Settings</button>
+          <button type="button" onClick={() => { setAccountOpen(false); setSettingsPage("Profile"); setShellArea("settings"); }}>Profile</button>
+          <button type="button" onClick={() => { setAccountOpen(false); setStatus({ kind: "idle", text: "Rewards stay on the Qoder account. GADE has no rewards balance." }); }}>Rewards center</button>
+          <button type="button" onClick={() => { setAccountOpen(false); setStatus({ kind: "idle", text: "Invite is not connected on this desktop build." }); }}>Invite friends</button>
+          <button type="button" onClick={() => {
+            const next = localStorage.getItem("gade.set.desktop-pet") === "1" ? "0" : "1";
+            localStorage.setItem("gade.set.desktop-pet", next);
+            window.dispatchEvent(new Event("gade-settings"));
+            setAccountOpen(false);
+          }}>Show pet</button>
+          <button type="button" onClick={() => { setAccountOpen(false); setSettingsPage("Appearance"); setShellArea("settings"); }}>Appearance</button>
+          <button type="button" onClick={() => { setAccountOpen(false); setSettingsPage("Mobile"); setShellArea("settings"); }}>Get the mobile app</button>
+          <button type="button" onClick={() => { setAccountOpen(false); setSettingsPage("Keyboard shortcuts"); setShellArea("settings"); }}>Help</button>
+          <button type="button" onClick={() => { setAccountOpen(false); localStorage.removeItem("gade.profile.name"); window.dispatchEvent(new Event("gade-settings")); setStatus({ kind: "ok", text: "Signed out of the local profile. The API key is still in the OS keystore." }); }}>Sign out</button>
         </div>
       )}
       {dock === "terminal" && (

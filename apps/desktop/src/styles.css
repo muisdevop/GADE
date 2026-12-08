@@ -2246,6 +2246,13 @@ summary:focus-visible {
   left: auto;
 }
 
+.pop-menu.open-with {
+  right: 0;
+  left: auto;
+  bottom: auto;
+  top: calc(100% + 6px);
+}
+
 .action-row {
   display: flex;
   gap: 6px;

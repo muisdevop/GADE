@@ -212,6 +212,37 @@ export function AutomationsView({ onRun }: { onRun: (prompt: string) => void }) 
   );
 }
 
+function DataLocation() {
+  const [paths, setPaths] = useState<{ data_dir?: string; workspace?: string | null }>({});
+  useEffect(() => {
+    void call<{ data_dir?: string; workspace?: string | null }>("app.paths")
+      .then(setPaths)
+      .catch(() => setPaths({}));
+  }, []);
+  const open = (path?: string | null) => {
+    if (!path) return;
+    void call("terminal.run", { command: `explorer "${path}"`, pty: false }).catch(() => undefined);
+  };
+  return (
+    <>
+      <div className="set-row">
+        <span>
+          <strong>Data location</strong>
+          <span className="meta">{paths.data_dir || "Core data folder"}</span>
+        </span>
+        <button type="button" onClick={() => open(paths.data_dir)}>Open folder</button>
+      </div>
+      <div className="set-row">
+        <span>
+          <strong>New task file location</strong>
+          <span className="meta">{paths.workspace || "No workspace open"}</span>
+        </span>
+        <button type="button" disabled={!paths.workspace} onClick={() => open(paths.workspace)}>Open folder</button>
+      </div>
+    </>
+  );
+}
+
 function ProfilePanel() {
   const [name, setName] = useState(() => localStorage.getItem("gade.profile.name") ?? "");
   return (
@@ -428,13 +459,15 @@ export function SettingsShell({
   models,
   childrenModels,
   appearance,
+  initialPage = "General",
 }: {
   onBack: () => void;
   models: ReactNode;
   childrenModels?: ReactNode;
   appearance?: ReactNode;
+  initialPage?: string;
 }) {
-  const [page, setPage] = useState<string>("General");
+  const [page, setPage] = useState<string>(initialPage);
   const [query, setQuery] = useState("");
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -479,9 +512,12 @@ export function SettingsShell({
         <h1 className="area-title">{page}</h1>
         {page === "General" && (
           <div className="set-card">
+            <div className="nav-section">Notifications</div>
             {GENERAL_TOGGLES.map((t) => (
               <ToggleRow key={t.id} item={t} />
             ))}
+            <div className="nav-section">Local data</div>
+            <DataLocation />
           </div>
         )}
         {page === "Models" && (
@@ -766,7 +802,7 @@ export function TaskBrowser() {
       ) : (
         <div className="empty-state">
           <span className="empty-title">Browse the web in this task</span>
-          <p>http and https only. Localhost is allowed. Other hosts stay in https.</p>
+          <p>Enter a URL or an absolute file path. Sign-in state stays on this computer.</p>
         </div>
       )}
     </div>
